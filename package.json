@@ -1,0 +1,27 @@
+{
+  "name": "askrepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.4",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck && tsc -p tsconfig.scripts.json --noEmit",
+    "clean": "turbo run clean",
+    "db:setup-indexes": "tsx scripts/setup-indexes.ts"
+  },
+  "devDependencies": {
+    "@askrepo/shared": "workspace:*",
+    "@types/node": "^22.10.5",
+    "dotenv": "^16.4.7",
+    "tsx": "^4.19.2",
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.3"
+  }
+}

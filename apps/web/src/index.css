@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-100: #ffffff;
+  --bg-200: #fafafa;
+  --gray-100: #f2f2f2;
+  --gray-200: #ebebeb;
+  --gray-500: #c9c9c9;
+  --gray-600: #a8a8a8;
+  --gray-700: #8f8f8f;
+  --gray-900: #666666;
+  --gray-1000: #171717;
+  --blue-500: #0070f3;
+}
+
+.dark {
+  --bg-100: #0a0a0a;
+  --bg-200: #111111;
+  --gray-100: #1f1f1f;
+  --gray-200: #262626;
+  --gray-500: #404040;
+  --gray-600: #525252;
+  --gray-700: #737373;
+  --gray-900: #a3a3a3;
+  --gray-1000: #ededed;
+  --blue-500: #3b82f6;
+}
+
+@layer base {
+  html {
+    font-family: "Geist", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--gray-200) transparent;
+  }
+}
