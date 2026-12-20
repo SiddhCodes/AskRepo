@@ -1,38 +1,37 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GenerateContentResponse } from '@google/genai';
+import type { Redis } from 'ioredis';
 import {
   ApiEnvSchema,
   validateEnv,
   type ChatSseEvent,
 } from '@askrepo/shared';
-import {
-  ChatMessageModel,
-  mongoose,
-  type IRepoDocument,
-} from '@askrepo/shared/db';
+import type { Pinecone, RepoRecord } from '@askrepo/shared/db';
 import {
   formatGeminiChatError,
   formatNumberedCodeLines,
   runChatSseWithGuaranteedTermination,
   streamRepoChatAnswer,
+  type ChatStoreOps,
   type RagRuntimeConfig,
 } from '../qa.service.js';
 
 function makeTestRagConfig(overrides?: Partial<RagRuntimeConfig>): RagRuntimeConfig {
   const env = validateEnv(ApiEnvSchema, {
-    MONGODB_URI: 'mongodb://localhost:27019/askrepo?directConnection=true',
+    PINECONE_API_KEY: 'test-pinecone-key',
     REDIS_URL: 'redis://localhost:6381',
     GEMINI_API_KEY: 'test-gemini-key',
   });
 
   return {
     apiKey: env.GEMINI_API_KEY,
+    pinecone: {} as Pinecone,
+    pineconeIndexName: env.PINECONE_INDEX_NAME,
     chatModel: env.GEMINI_CHAT_MODEL,
     embeddingModel: env.GEMINI_EMBEDDING_MODEL,
     thinkingBudget: env.GEMINI_THINKING_BUDGET,
     topK: env.RAG_TOP_K,
     searchLimit: env.RAG_SEARCH_LIMIT,
-    numCandidates: env.RAG_VECTOR_NUM_CANDIDATES,
     rrfK: env.RAG_RRF_K,
     maxToolRounds: env.RAG_MAX_TOOL_ROUNDS,
     historyLimit: env.RAG_HISTORY_LIMIT,
@@ -48,25 +47,34 @@ describe('qa.service', () => {
   });
 
   it('routes every prompt (including greetings) through live Gemini stream with env config and terminates with done', async () => {
-    const fakeRepoId = new mongoose.Types.ObjectId();
-    const fakeUserMsgId = new mongoose.Types.ObjectId();
-    const fakeAssistantMsgId = new mongoose.Types.ObjectId();
+    const fakeRepoId = 'repo-test-1234';
 
-    const findChain = {
-      sort: vi.fn().mockReturnThis(),
-      limit: vi.fn().mockReturnThis(),
-      lean: vi.fn().mockResolvedValue([]),
+    const chatStore: ChatStoreOps = {
+      getRecentChatMessages: vi.fn().mockResolvedValue([]),
+      addChatMessage: vi
+        .fn()
+        .mockResolvedValueOnce({
+          id: 'user-msg-1',
+          repoId: fakeRepoId,
+          sessionId: 'sess-live',
+          role: 'user',
+          content: 'hello!',
+          citations: [],
+          createdAt: new Date().toISOString(),
+        })
+        .mockResolvedValueOnce({
+          id: 'assistant-msg-1',
+          repoId: fakeRepoId,
+          sessionId: 'sess-live',
+          role: 'assistant',
+          content: 'Hello! Entry point is [src/index.ts:L1-L2].',
+          citations: [{ filePath: 'src/index.ts', startLine: 1, endLine: 2 }],
+          createdAt: new Date().toISOString(),
+        }),
     };
-    const findSpy = vi
-      .spyOn(ChatMessageModel, 'find')
-      .mockReturnValue(findChain as never);
-    const createSpy = vi
-      .spyOn(ChatMessageModel, 'create')
-      .mockResolvedValueOnce({ _id: fakeUserMsgId } as never)
-      .mockResolvedValueOnce({ _id: fakeAssistantMsgId } as never);
 
-    const fakeRepo = {
-      _id: fakeRepoId,
+    const fakeRepo: RepoRecord = {
+      id: fakeRepoId,
       owner: 'honojs',
       name: 'hono',
       repoUrl: 'https://github.com/honojs/hono',
@@ -76,14 +84,14 @@ describe('qa.service', () => {
       fileTree: [{ path: 'src/index.ts', size: 120, language: 'typescript' }],
       totalFiles: 42,
       totalChunks: 120,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    } as IRepoDocument;
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
 
     const retrieveSpy = vi.fn().mockResolvedValue([
       {
         id: 'chunk-1',
-        repoId: fakeRepoId.toString(),
+        repoId: fakeRepoId,
         filePath: 'src/index.ts',
         language: 'typescript',
         startLine: 1,
@@ -113,47 +121,44 @@ describe('qa.service', () => {
 
     const events: ChatSseEvent[] = [];
 
-    try {
-      const result = await streamRepoChatAnswer({
-        config,
-        repo: fakeRepo,
-        sessionId: 'sess-live',
-        userMessage: 'hello!',
-        emit: (e) => events.push(e),
-        retrieveChunks: retrieveSpy,
-        generateContentStream: generateStreamSpy,
-      });
+    const result = await streamRepoChatAnswer({
+      config,
+      redis: {} as Redis,
+      repo: fakeRepo,
+      sessionId: 'sess-live',
+      userMessage: 'hello!',
+      emit: (e) => events.push(e),
+      retrieveChunks: retrieveSpy,
+      generateContentStream: generateStreamSpy,
+      chatStore,
+    });
 
-      expect(retrieveSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          embeddingModel: config.embeddingModel,
-          topK: 10,
-          query: 'hello!',
+    expect(retrieveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        embeddingModel: config.embeddingModel,
+        topK: 10,
+        query: 'hello!',
+      }),
+    );
+    expect(generateStreamSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'gemini-2.5-flash',
+        config: expect.objectContaining({
+          thinkingConfig: { thinkingBudget: 0 },
         }),
-      );
-      expect(generateStreamSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          model: 'gemini-2.5-flash',
-          config: expect.objectContaining({
-            thinkingConfig: { thinkingBudget: 0 },
-          }),
-        }),
-      );
-      expect(createSpy).toHaveBeenCalledTimes(2);
-      expect(events.map((e) => e.type)).toEqual([
-        'token',
-        'token',
-        'citation',
-        'done',
-      ]);
-      expect(result.content).toBe('Hello! Entry point is [src/index.ts:L1-L2].');
-      expect(result.citations).toEqual([
-        { filePath: 'src/index.ts', startLine: 1, endLine: 2 },
-      ]);
-    } finally {
-      findSpy.mockRestore();
-      createSpy.mockRestore();
-    }
+      }),
+    );
+    expect(chatStore.addChatMessage).toHaveBeenCalledTimes(2);
+    expect(events.map((e) => e.type)).toEqual([
+      'token',
+      'token',
+      'citation',
+      'done',
+    ]);
+    expect(result.content).toBe('Hello! Entry point is [src/index.ts:L1-L2].');
+    expect(result.citations).toEqual([
+      { filePath: 'src/index.ts', startLine: 1, endLine: 2 },
+    ]);
   });
 
   it('formats 429 and 503 Gemini errors cleanly', () => {

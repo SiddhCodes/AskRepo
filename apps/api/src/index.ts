@@ -1,12 +1,12 @@
+import { createPineconeClient } from '@askrepo/shared/db';
 import { env } from './config/env.js';
-import { connectToMongo, disconnectFromMongo } from './db/mongo.js';
 import { createRedisClient, disconnectRedis } from './db/redis.js';
 import { createIngestionQueue } from './queue/ingestion.queue.js';
 import { createApp } from './app.js';
 
 async function bootstrap(): Promise<void> {
-  await connectToMongo(env.MONGODB_URI);
-  console.log('[api] connected to MongoDB');
+  const pinecone = createPineconeClient(env.PINECONE_API_KEY);
+  console.log(`[api] configured Pinecone index "${env.PINECONE_INDEX_NAME}"`);
 
   const redis = createRedisClient(env.REDIS_URL);
   await redis.connect();
@@ -20,12 +20,13 @@ async function bootstrap(): Promise<void> {
     ingestionQueue,
     ragConfig: {
       apiKey: env.GEMINI_API_KEY,
+      pinecone,
+      pineconeIndexName: env.PINECONE_INDEX_NAME,
       chatModel: env.GEMINI_CHAT_MODEL,
       embeddingModel: env.GEMINI_EMBEDDING_MODEL,
       thinkingBudget: env.GEMINI_THINKING_BUDGET,
       topK: env.RAG_TOP_K,
       searchLimit: env.RAG_SEARCH_LIMIT,
-      numCandidates: env.RAG_VECTOR_NUM_CANDIDATES,
       rrfK: env.RAG_RRF_K,
       maxToolRounds: env.RAG_MAX_TOOL_ROUNDS,
       historyLimit: env.RAG_HISTORY_LIMIT,
@@ -59,7 +60,6 @@ async function bootstrap(): Promise<void> {
 
     await ingestionQueue.close();
     await disconnectRedis(redis);
-    await disconnectFromMongo();
     console.log('[api] shutdown complete');
     process.exit(0);
   };

@@ -52,7 +52,7 @@ const STEPS: ReadonlyArray<{
   {
     status: 'READY',
     label: 'Ready',
-    description: 'Indexed in MongoDB Atlas Vector Search',
+    description: 'Indexed in Pinecone Vector Search',
   },
 ];
 

@@ -1,3 +1,8 @@
+/**
+ * Shared application constants used across the API server, worker, web client,
+ * and setup scripts.
+ */
+
 export const IGNORED_DIRECTORIES = [
   'node_modules',
   '.git',
@@ -147,14 +152,16 @@ export const EXTENSION_LANGUAGE_MAP: Readonly<Record<string, string>> = {
   '.proto': 'protobuf',
 };
 
+// Safety limits to keep cloning and indexing fast and predictable.
 export const MAX_REPO_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MAX_GITHUB_REPO_SIZE_KB = 50_000; // 50,000 KB (~50 MB)
 export const MAX_REPO_FILES = 5_000;
 export const MAX_FILE_SIZE_BYTES = 200 * 1024; // 200 KB
 
+// Gemini embedding size and Pinecone index settings.
 export const EMBEDDING_DIMENSIONS = 768;
-export const VECTOR_INDEX_NAME = 'code_chunks_vector_index';
-export const TEXT_INDEX_NAME = 'code_chunks_text_index';
+export const DEFAULT_PINECONE_INDEX_NAME = 'askrepo-chunks';
+export const PINECONE_UPSERT_BATCH_SIZE = 100;
 
 export const QUEUE_NAMES = {
   REPO_INGESTION: 'repo-ingestion',
@@ -162,6 +169,7 @@ export const QUEUE_NAMES = {
 
 export const INGESTION_JOB_NAME = 'index-repo' as const;
 
+/** Redis Pub/Sub channel used to stream indexing progress for a single repo. */
 export function getRepoProgressChannel(repoId: string): string {
   return `repo:progress:${repoId}`;
 }

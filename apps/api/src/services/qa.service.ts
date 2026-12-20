@@ -7,12 +7,14 @@ import {
   type GenerateContentResponse,
   type Part,
 } from '@google/genai';
+import type { Redis } from 'ioredis';
 import type { ChatSseEvent, Citation } from '@askrepo/shared';
 import {
-  ChatMessageModel,
-  mongoose,
-  type IChatMessageDocument,
-  type IRepoDocument,
+  addChatMessage,
+  getRecentChatMessages,
+  type ChatMessageRecord,
+  type Pinecone,
+  type RepoRecord,
 } from '@askrepo/shared/db';
 import { parseCitations } from './citations.js';
 import {
@@ -27,12 +29,13 @@ import {
 
 export interface RagRuntimeConfig {
   apiKey: string;
+  pinecone: Pinecone;
+  pineconeIndexName: string;
   chatModel: string;
   embeddingModel: string;
   thinkingBudget: number;
   topK: number;
   searchLimit: number;
-  numCandidates: number;
   rrfK: number;
   maxToolRounds: number;
   historyLimit: number;
@@ -45,14 +48,20 @@ export type GenerateContentStreamFn = (
 
 export type RetrieveChunksFn = (params: {
   apiKey: string;
+  pinecone: Pinecone;
+  pineconeIndexName: string;
   repoId: string;
   query: string;
   embeddingModel?: string;
   topK?: number;
   searchLimit?: number;
-  numCandidates?: number;
   rrfK?: number;
 }) => Promise<RankedCodeChunk[]>;
+
+export interface ChatStoreOps {
+  getRecentChatMessages: typeof getRecentChatMessages;
+  addChatMessage: typeof addChatMessage;
+}
 
 export function formatGeminiChatError(err: unknown): string {
   const raw =
@@ -115,7 +124,7 @@ function buildReadFileDeclaration(maxReadFileLines: number): FunctionDeclaration
   return {
     name: 'readFile',
     description:
-      `Read lines from an indexed repository file stored in MongoDB. Returns up to ${maxReadFileLines} lines per call with 1-based line numbers so you can inspect imported helpers, types, or surrounding context not included in the initial chunks.`,
+      `Read lines from an indexed repository file stored in Pinecone. Returns up to ${maxReadFileLines} lines per call with 1-based line numbers so you can inspect imported helpers, types, or surrounding context not included in the initial chunks.`,
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -155,7 +164,7 @@ const LIST_FILES_DECLARATION: FunctionDeclaration = {
   },
 };
 
-function buildSystemInstruction(repo: IRepoDocument): string {
+function buildSystemInstruction(repo: RepoRecord): string {
   return [
     `You are AskRepo, an expert software engineering assistant answering questions about the GitHub repository "${repo.owner}/${repo.name}" (${repo.repoUrl}, branch "${repo.defaultBranch}", commit ${repo.commitSha}).`,
     '',
@@ -186,7 +195,7 @@ export function formatNumberedCodeLines(
 
 function formatRetrievedChunksContext(
   chunks: readonly RankedCodeChunk[],
-  repo: IRepoDocument,
+  repo: RepoRecord,
 ): string {
   if (chunks.length === 0) {
     return `Repository: ${repo.owner}/${repo.name} (${repo.totalFiles} indexed files).\nNo initial chunks matched; use listFiles and readFile if codebase inspection is needed.`;
@@ -220,19 +229,24 @@ export type SseEventEmitter = (event: ChatSseEvent) => void;
 
 export async function streamRepoChatAnswer(params: {
   config: RagRuntimeConfig;
-  repo: IRepoDocument;
+  redis: Redis;
+  repo: RepoRecord;
   sessionId: string;
   userMessage: string;
   emit: SseEventEmitter;
   abortSignal?: AbortSignal;
   generateContentStream?: GenerateContentStreamFn;
   retrieveChunks?: RetrieveChunksFn;
+  chatStore?: ChatStoreOps;
 }): Promise<{ messageId: string; content: string; citations: Citation[] }> {
-  const { config, repo, sessionId, userMessage, emit, abortSignal } = params;
-  const repoId = repo._id.toString();
-  const repoObjectId = new mongoose.Types.ObjectId(repoId);
+  const { config, redis, repo, sessionId, userMessage, emit, abortSignal } = params;
+  const repoId = repo.id;
 
   const retrieve = params.retrieveChunks ?? retrieveRelevantChunks;
+  const chatOps: ChatStoreOps = params.chatStore ?? {
+    getRecentChatMessages,
+    addChatMessage,
+  };
   const ai = params.generateContentStream
     ? null
     : new GoogleGenAI({ apiKey: config.apiKey });
@@ -240,27 +254,25 @@ export async function streamRepoChatAnswer(params: {
     params.generateContentStream ??
     ((streamParams) => ai!.models.generateContentStream(streamParams));
 
-  const [recentMessagesDesc, retrievedChunks] = await Promise.all([
+  const [recentMessages, retrievedChunks] = await Promise.all([
     config.historyLimit > 0
-      ? ChatMessageModel.find({ repoId: repoObjectId, sessionId })
-          .sort({ createdAt: -1 })
-          .limit(config.historyLimit)
-          .lean<IChatMessageDocument[]>()
-      : Promise.resolve<IChatMessageDocument[]>([]),
+      ? chatOps.getRecentChatMessages(redis, repoId, sessionId, config.historyLimit)
+      : Promise.resolve<ChatMessageRecord[]>([]),
     retrieve({
       apiKey: config.apiKey,
+      pinecone: config.pinecone,
+      pineconeIndexName: config.pineconeIndexName,
       embeddingModel: config.embeddingModel,
       repoId,
       query: userMessage,
       topK: config.topK,
       searchLimit: config.searchLimit,
-      numCandidates: config.numCandidates,
       rrfK: config.rrfK,
     }),
   ]);
 
-  await ChatMessageModel.create({
-    repoId: repoObjectId,
+  await chatOps.addChatMessage(redis, {
+    repoId,
     sessionId,
     role: 'user',
     content: userMessage,
@@ -268,12 +280,10 @@ export async function streamRepoChatAnswer(params: {
     createdAt: new Date(),
   });
 
-  const historyContents: Content[] = recentMessagesDesc
-    .reverse()
-    .map((msg) => ({
-      role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: msg.content }],
-    }));
+  const historyContents: Content[] = recentMessages.map((msg) => ({
+    role: msg.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: msg.content }],
+  }));
 
   const currentPrompt = [
     formatRetrievedChunksContext(retrievedChunks, repo),
@@ -390,6 +400,8 @@ export async function streamRepoChatAnswer(params: {
         let toolOutput: Record<string, unknown>;
         if (fnCall.name === 'readFile') {
           toolOutput = await executeReadFileTool(
+            config.pinecone,
+            config.pineconeIndexName,
             repoId,
             repo.fileTree,
             args,
@@ -444,8 +456,8 @@ export async function streamRepoChatAnswer(params: {
     citations,
   });
 
-  const savedAssistant = await ChatMessageModel.create({
-    repoId: repoObjectId,
+  const savedAssistant = await chatOps.addChatMessage(redis, {
+    repoId,
     sessionId,
     role: 'assistant',
     content: fullAssistantText,
@@ -453,7 +465,7 @@ export async function streamRepoChatAnswer(params: {
     createdAt: new Date(),
   });
 
-  const messageId = savedAssistant._id.toString();
+  const messageId = savedAssistant.id;
 
   emit({
     type: 'done',

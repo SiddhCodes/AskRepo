@@ -1,5 +1,5 @@
 import type { FileTreeEntry } from '@askrepo/shared';
-import { CodeChunkModel, mongoose } from '@askrepo/shared/db';
+import { fetchFileChunks, type Pinecone } from '@askrepo/shared/db';
 
 export const DEFAULT_MAX_READ_FILE_LINES = 250;
 const MAX_LIST_FILES_RESULTS = 300;
@@ -12,24 +12,18 @@ export interface ReconstructedFile {
   lines: Array<{ lineNumber: number; text: string }>;
 }
 
-interface ChunkLineRow {
-  language: string;
-  startLine: number;
-  endLine: number;
-  content: string;
-}
-
 export async function reconstructFileFromChunks(
+  pinecone: Pinecone,
+  pineconeIndexName: string,
   repoId: string,
   filePath: string,
 ): Promise<ReconstructedFile | null> {
-  const repoObjectId = new mongoose.Types.ObjectId(repoId);
-  const chunks = await CodeChunkModel.find(
-    { repoId: repoObjectId, filePath },
-    { language: 1, startLine: 1, endLine: 1, content: 1 },
-  )
-    .sort({ startLine: 1, endLine: 1 })
-    .lean<ChunkLineRow[]>();
+  const chunks = await fetchFileChunks(
+    pinecone,
+    pineconeIndexName,
+    repoId,
+    filePath,
+  );
 
   if (chunks.length === 0) {
     return null;
@@ -72,6 +66,8 @@ export async function reconstructFileFromChunks(
 }
 
 export async function executeReadFileTool(
+  pinecone: Pinecone,
+  pineconeIndexName: string,
   repoId: string,
   fileTree: readonly FileTreeEntry[],
   rawArgs: Record<string, unknown>,
@@ -83,7 +79,12 @@ export async function executeReadFileTool(
   }
 
   const normalizedPath = rawFilePath.trim().replace(/^\/+/, '');
-  const reconstructed = await reconstructFileFromChunks(repoId, normalizedPath);
+  const reconstructed = await reconstructFileFromChunks(
+    pinecone,
+    pineconeIndexName,
+    repoId,
+    normalizedPath,
+  );
 
   if (!reconstructed) {
     const baseName = normalizedPath.split('/').pop() ?? normalizedPath;

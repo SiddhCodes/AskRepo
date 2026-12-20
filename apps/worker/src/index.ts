@@ -1,13 +1,13 @@
 import { Worker } from 'bullmq';
 import { QUEUE_NAMES, type RepoIngestionJobData } from '@askrepo/shared';
+import { createPineconeClient } from '@askrepo/shared/db';
 import { env } from './config/env.js';
-import { connectToMongo, disconnectFromMongo } from './db/mongo.js';
 import { createRedisClient, disconnectRedis } from './db/redis.js';
 import { processIngestionJob } from './processors/ingestion.processor.js';
 
 async function bootstrap(): Promise<void> {
-  await connectToMongo(env.MONGODB_URI);
-  console.log('[worker] connected to MongoDB');
+  const pinecone = createPineconeClient(env.PINECONE_API_KEY);
+  console.log(`[worker] configured Pinecone index "${env.PINECONE_INDEX_NAME}"`);
 
   const workerConnection = createRedisClient(env.REDIS_URL);
   const publisher = createRedisClient(env.REDIS_URL);
@@ -18,6 +18,8 @@ async function bootstrap(): Promise<void> {
     QUEUE_NAMES.REPO_INGESTION,
     async (job) =>
       processIngestionJob(job, publisher, {
+        pinecone,
+        pineconeIndexName: env.PINECONE_INDEX_NAME,
         geminiApiKey: env.GEMINI_API_KEY,
         geminiEmbeddingModel: env.GEMINI_EMBEDDING_MODEL,
         embeddingBatchSize: env.EMBEDDING_BATCH_SIZE,
@@ -67,7 +69,6 @@ async function bootstrap(): Promise<void> {
     await Promise.all([
       disconnectRedis(publisher),
       disconnectRedis(workerConnection),
-      disconnectFromMongo(),
     ]);
     console.log('[worker] shutdown complete');
     process.exit(0);

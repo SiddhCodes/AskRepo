@@ -40,6 +40,7 @@ export const GitHubRepoUrlSchema = z
     'Must be a valid GitHub repository URL (e.g., https://github.com/owner/repo)',
   );
 
+/** Extracts owner, repository name, and canonical URL from a GitHub link. */
 export function parseGitHubRepoUrl(url: string): {
   owner: string;
   name: string;
@@ -165,7 +166,7 @@ export const HealthResponseSchema = z.object({
   status: z.enum(['ok', 'degraded']),
   timestamp: z.string(),
   services: z.object({
-    mongodb: ServiceHealthSchema,
+    pinecone: ServiceHealthSchema,
     redis: ServiceHealthSchema,
   }),
 });

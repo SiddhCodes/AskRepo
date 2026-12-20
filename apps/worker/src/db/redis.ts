@@ -1,21 +1,11 @@
-import { Redis } from 'ioredis';
+import type { Redis } from 'ioredis';
+import {
+  createRedisClient as createSharedRedisClient,
+  disconnectRedis,
+} from '@askrepo/shared/db';
 
 export function createRedisClient(redisUrl: string): Redis {
-  const client = new Redis(redisUrl, {
-    maxRetriesPerRequest: null,
-    enableReadyCheck: true,
-    lazyConnect: true,
-  });
-
-  client.on('error', (err) => {
-    console.error('[worker:redis] connection error:', err.message);
-  });
-
-  return client;
+  return createSharedRedisClient(redisUrl, 'worker:redis');
 }
 
-export async function disconnectRedis(client: Redis): Promise<void> {
-  if (client.status !== 'end') {
-    await client.quit();
-  }
-}
+export { disconnectRedis };

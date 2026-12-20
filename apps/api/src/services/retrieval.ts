@@ -1,101 +1,24 @@
 import { GoogleGenAI } from '@google/genai';
+import { EMBEDDING_DIMENSIONS } from '@askrepo/shared';
 import {
-  EMBEDDING_DIMENSIONS,
-  VECTOR_INDEX_NAME,
-  type ChunkType,
-} from '@askrepo/shared';
-import { CodeChunkModel, mongoose } from '@askrepo/shared/db';
+  extractKeywordTokens,
+  queryDenseCodeChunks,
+  querySparseCodeChunks,
+  type Pinecone,
+  type RetrievedCodeChunk,
+} from '@askrepo/shared/db';
+
+export { extractKeywordTokens, type RetrievedCodeChunk };
 
 const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-001';
-const DEFAULT_VECTOR_NUM_CANDIDATES = 100;
 const DEFAULT_SEARCH_LIMIT_PER_SOURCE = 15;
 const DEFAULT_RRF_K = 60;
 const DEFAULT_TOP_K = 8;
-
-export interface RetrievedCodeChunk {
-  id: string;
-  repoId: string;
-  filePath: string;
-  language: string;
-  startLine: number;
-  endLine: number;
-  symbolName?: string;
-  chunkType: ChunkType;
-  content: string;
-}
 
 export interface RankedCodeChunk extends RetrievedCodeChunk {
   rrfScore: number;
   vectorRank?: number;
   keywordRank?: number;
-}
-
-interface RawChunkRow {
-  _id: mongoose.Types.ObjectId;
-  repoId: mongoose.Types.ObjectId;
-  filePath: string;
-  language: string;
-  startLine: number;
-  endLine: number;
-  symbolName?: string;
-  chunkType: ChunkType;
-  content: string;
-}
-
-function mapRawChunk(row: RawChunkRow): RetrievedCodeChunk {
-  return {
-    id: row._id.toString(),
-    repoId: row.repoId.toString(),
-    filePath: row.filePath,
-    language: row.language,
-    startLine: row.startLine,
-    endLine: row.endLine,
-    ...(row.symbolName ? { symbolName: row.symbolName } : {}),
-    chunkType: row.chunkType,
-    content: row.content,
-  };
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-const STOP_WORDS = new Set([
-  'the',
-  'and',
-  'for',
-  'with',
-  'that',
-  'this',
-  'from',
-  'where',
-  'when',
-  'what',
-  'how',
-  'why',
-  'does',
-  'are',
-  'was',
-  'were',
-  'have',
-  'has',
-  'had',
-  'can',
-  'could',
-  'should',
-  'would',
-  'into',
-  'about',
-  'which',
-]);
-
-export function extractKeywordTokens(query: string): string[] {
-  const rawTokens = query
-    .split(/[\s,?;:()[\]{}"'`]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 3 && !STOP_WORDS.has(t.toLowerCase()));
-
-  return Array.from(new Set(rawTokens)).slice(0, 8);
 }
 
 export function mergeWithRrf(
@@ -188,121 +111,21 @@ export async function embedQuery(
   return vector;
 }
 
-export async function vectorSearchChunks(
-  repoObjectId: mongoose.Types.ObjectId,
-  queryVector: number[],
-  limit = DEFAULT_SEARCH_LIMIT_PER_SOURCE,
-  numCandidates = DEFAULT_VECTOR_NUM_CANDIDATES,
-): Promise<RetrievedCodeChunk[]> {
-  const rows = await CodeChunkModel.aggregate<RawChunkRow>([
-    {
-      $vectorSearch: {
-        index: VECTOR_INDEX_NAME,
-        path: 'embedding',
-        queryVector,
-        numCandidates,
-        limit,
-        filter: { repoId: repoObjectId },
-      },
-    },
-    {
-      $project: {
-        _id: 1,
-        repoId: 1,
-        filePath: 1,
-        language: 1,
-        startLine: 1,
-        endLine: 1,
-        symbolName: 1,
-        chunkType: 1,
-        content: 1,
-      },
-    },
-  ]);
-
-  return rows.map(mapRawChunk);
-}
-
-export async function keywordSearchChunks(
-  repoObjectId: mongoose.Types.ObjectId,
-  query: string,
-  limit = DEFAULT_SEARCH_LIMIT_PER_SOURCE,
-): Promise<RetrievedCodeChunk[]> {
-  const tokens = extractKeywordTokens(query);
-
-  const textQueryPromise = CodeChunkModel.find(
-    {
-      repoId: repoObjectId,
-      $text: { $search: query },
-    },
-    {
-      embedding: 0,
-      score: { $meta: 'textScore' },
-    },
-  )
-    .sort({ score: { $meta: 'textScore' } })
-    .limit(limit)
-    .lean<RawChunkRow[]>();
-
-  const regexQueryPromise =
-    tokens.length > 0
-      ? CodeChunkModel.find(
-          {
-            repoId: repoObjectId,
-            $or: tokens.flatMap((token) => {
-              const rx = new RegExp(escapeRegex(token), 'i');
-              return [
-                { symbolName: rx },
-                { filePath: rx },
-                { content: rx },
-              ];
-            }),
-          },
-          { embedding: 0 },
-        )
-          .limit(limit)
-          .lean<RawChunkRow[]>()
-      : Promise.resolve<RawChunkRow[]>([]);
-
-  const [textRows, regexRows] = await Promise.all([
-    textQueryPromise,
-    regexQueryPromise,
-  ]);
-
-  const combined = new Map<string, RetrievedCodeChunk>();
-  for (const row of textRows) {
-    const mapped = mapRawChunk(row);
-    combined.set(mapped.id, mapped);
-  }
-  for (const row of regexRows) {
-    if (combined.size >= limit) {
-      break;
-    }
-    const mapped = mapRawChunk(row);
-    if (!combined.has(mapped.id)) {
-      combined.set(mapped.id, mapped);
-    }
-  }
-
-  return Array.from(combined.values()).slice(0, limit);
-}
-
 export async function retrieveRelevantChunks(params: {
   apiKey: string;
+  pinecone: Pinecone;
+  pineconeIndexName: string;
   repoId: string;
   query: string;
   embeddingModel?: string;
   topK?: number;
   searchLimit?: number;
-  numCandidates?: number;
   rrfK?: number;
 }): Promise<RankedCodeChunk[]> {
   const searchLimit = params.searchLimit ?? DEFAULT_SEARCH_LIMIT_PER_SOURCE;
-  const numCandidates = params.numCandidates ?? DEFAULT_VECTOR_NUM_CANDIDATES;
   const rrfK = params.rrfK ?? DEFAULT_RRF_K;
   const topK = params.topK ?? DEFAULT_TOP_K;
 
-  const repoObjectId = new mongoose.Types.ObjectId(params.repoId);
   const queryVector = await embedQuery(
     params.apiKey,
     params.query,
@@ -310,8 +133,20 @@ export async function retrieveRelevantChunks(params: {
   );
 
   const [vectorResults, keywordResults] = await Promise.all([
-    vectorSearchChunks(repoObjectId, queryVector, searchLimit, numCandidates),
-    keywordSearchChunks(repoObjectId, params.query, searchLimit),
+    queryDenseCodeChunks({
+      client: params.pinecone,
+      indexName: params.pineconeIndexName,
+      repoId: params.repoId,
+      queryVector,
+      topK: searchLimit,
+    }),
+    querySparseCodeChunks({
+      client: params.pinecone,
+      indexName: params.pineconeIndexName,
+      repoId: params.repoId,
+      query: params.query,
+      topK: searchLimit,
+    }),
   ]);
 
   return mergeWithRrf(vectorResults, keywordResults, {

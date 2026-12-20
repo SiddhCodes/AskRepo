@@ -2,13 +2,22 @@ import fs from 'node:fs/promises';
 import type { Job } from 'bullmq';
 import type { Redis } from 'ioredis';
 import {
+  PINECONE_UPSERT_BATCH_SIZE,
   RepoIngestionJobDataSchema,
   getRepoProgressChannel,
   type RepoIngestionJobData,
   type RepoProgressEvent,
   type RepoStatus,
 } from '@askrepo/shared';
-import { CodeChunkModel, RepoModel } from '../db/mongo.js';
+import {
+  deleteRepoChunks,
+  getRepoById,
+  markRepoReady,
+  updateRepoStage,
+  upsertCodeChunks,
+  type CodeChunkUploadInput,
+  type Pinecone,
+} from '@askrepo/shared/db';
 import {
   extractAstChunks,
   type ExtractedCodeChunk,
@@ -19,8 +28,6 @@ import {
 } from '../services/embedding.service.js';
 import { walkRepositoryFiles } from '../services/file-filter.js';
 import { buildCloneDirPath, cloneRepository } from '../services/git.service.js';
-
-const DEFAULT_CHUNK_INSERT_BATCH_SIZE = 500;
 
 export async function publishRepoProgress(
   publisher: Redis,
@@ -42,14 +49,18 @@ async function setRepoStage(params: {
   totalFiles?: number;
   totalChunks?: number;
 }): Promise<void> {
-  const updateFields: Record<string, unknown> = {
+  await updateRepoStage(params.publisher, params.repoId, {
     status: params.status,
-  };
-  if (params.errorMessage !== undefined) {
-    updateFields['errorMessage'] = params.errorMessage;
-  }
-
-  await RepoModel.findByIdAndUpdate(params.repoId, { $set: updateFields });
+    ...(params.errorMessage !== undefined
+      ? { errorMessage: params.errorMessage }
+      : {}),
+    ...(params.totalFiles !== undefined
+      ? { totalFiles: params.totalFiles }
+      : {}),
+    ...(params.totalChunks !== undefined
+      ? { totalChunks: params.totalChunks }
+      : {}),
+  });
 
   await publishRepoProgress(params.publisher, {
     repoId: params.repoId,
@@ -64,6 +75,8 @@ async function setRepoStage(params: {
 }
 
 export interface IngestionWorkerConfig {
+  pinecone: Pinecone;
+  pineconeIndexName: string;
   geminiApiKey: string;
   geminiEmbeddingModel?: string;
   embeddingBatchSize?: number;
@@ -81,10 +94,12 @@ export async function processIngestionJob(
   config: IngestionWorkerConfig,
 ): Promise<{ repoId: string; status: RepoStatus; totalChunks: number }> {
   const payload = RepoIngestionJobDataSchema.parse(job.data);
-  const existingRepo = await RepoModel.findById(payload.repoId);
+  const existingRepo = await getRepoById(publisher, payload.repoId, {
+    includeFileTree: false,
+  });
 
   if (!existingRepo) {
-    throw new Error(`Repository document not found for id: ${payload.repoId}`);
+    throw new Error(`Repository record not found for id: ${payload.repoId}`);
   }
 
   if (existingRepo.status === 'READY') {
@@ -189,57 +204,59 @@ export async function processIngestionJob(
     });
 
     // Stage 4: PERSIST & MARK READY
-    await CodeChunkModel.deleteMany({ repoId: existingRepo._id });
+    await deleteRepoChunks(
+      config.pinecone,
+      config.pineconeIndexName,
+      payload.repoId,
+    );
 
-    const chunkDocs = extractedChunks.map((chunk, index) => {
-      const embedding = embeddings[index];
-      if (!embedding) {
-        throw new Error(`Missing embedding vector for chunk index ${index}`);
-      }
-      return {
-        repoId: existingRepo._id,
-        filePath: chunk.filePath,
-        language: chunk.language,
-        startLine: chunk.startLine,
-        endLine: chunk.endLine,
-        ...(chunk.symbolName ? { symbolName: chunk.symbolName } : {}),
-        chunkType: chunk.chunkType,
-        content: chunk.content,
-        embedding,
-      };
+    const chunkInputs: CodeChunkUploadInput[] = extractedChunks.map(
+      (chunk, index) => {
+        const embedding = embeddings[index];
+        if (!embedding) {
+          throw new Error(`Missing embedding vector for chunk index ${index}`);
+        }
+        return {
+          filePath: chunk.filePath,
+          language: chunk.language,
+          startLine: chunk.startLine,
+          endLine: chunk.endLine,
+          ...(chunk.symbolName ? { symbolName: chunk.symbolName } : {}),
+          chunkType: chunk.chunkType,
+          content: chunk.content,
+          embedding,
+        };
+      },
+    );
+
+    await upsertCodeChunks({
+      client: config.pinecone,
+      indexName: config.pineconeIndexName,
+      repoId: payload.repoId,
+      chunks: chunkInputs,
+      batchSize: config.chunkInsertBatchSize ?? PINECONE_UPSERT_BATCH_SIZE,
     });
 
-    const insertBatchSize =
-      config.chunkInsertBatchSize ?? DEFAULT_CHUNK_INSERT_BATCH_SIZE;
-    for (let i = 0; i < chunkDocs.length; i += insertBatchSize) {
-      const batch = chunkDocs.slice(i, i + insertBatchSize);
-      await CodeChunkModel.insertMany(batch, { ordered: false });
-    }
-
-    await RepoModel.findByIdAndUpdate(payload.repoId, {
-      $set: {
-        status: 'READY',
-        fileTree,
-        totalFiles: files.length,
-        totalChunks: chunkDocs.length,
-      },
-      $unset: { errorMessage: '' },
+    await markRepoReady(publisher, payload.repoId, {
+      fileTree,
+      totalFiles: files.length,
+      totalChunks: chunkInputs.length,
     });
 
     await publishRepoProgress(publisher, {
       repoId: payload.repoId,
       status: 'READY',
-      stageMessage: `Indexed ${files.length} files into ${chunkDocs.length} code chunks`,
+      stageMessage: `Indexed ${files.length} files into ${chunkInputs.length} code chunks`,
       progressPercent: 100,
       totalFiles: files.length,
-      totalChunks: chunkDocs.length,
+      totalChunks: chunkInputs.length,
       timestamp: new Date().toISOString(),
     });
 
     return {
       repoId: payload.repoId,
       status: 'READY',
-      totalChunks: chunkDocs.length,
+      totalChunks: chunkInputs.length,
     };
   } catch (err) {
     const errorMessage = formatGeminiErrorMessage(err);

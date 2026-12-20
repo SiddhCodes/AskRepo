@@ -40,7 +40,10 @@ export function createApp({
   app.use(cors({ origin: corsOrigin }));
   app.use(express.json({ limit: '1mb' }));
 
-  app.use('/api/health', createHealthRouter(redis));
+  app.use(
+    '/api/health',
+    createHealthRouter(redis, ragConfig.pinecone, ragConfig.pineconeIndexName),
+  );
   app.use(
     '/api/repos',
     createReposRouter({
