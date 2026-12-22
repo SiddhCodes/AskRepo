@@ -1,16 +1,20 @@
 import {
+  AuthMutationResponseSchema,
+  AuthSessionResponseSchema,
   ChatMessageSchema,
   ChatSessionSummarySchema,
   ChatSseEventSchema,
   HealthResponseSchema,
   RepoSchema,
   RepoSummarySchema,
+  type AuthSessionResponse,
   type ChatMessage,
   type ChatSessionSummary,
   type ChatSseEvent,
   type HealthResponse,
   type Repo,
   type RepoSummary,
+  type User,
 } from '@askrepo/shared';
 import { z } from 'zod';
 import { env } from '../config/env';
@@ -23,6 +27,13 @@ export class ApiError extends Error {
     this.name = 'ApiError';
     this.status = status;
   }
+}
+
+function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  return fetch(`${env.VITE_API_URL}${path}`, {
+    ...init,
+    credentials: 'include',
+  });
 }
 
 async function parseErrorMessage(response: Response): Promise<string> {
@@ -42,8 +53,63 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return response.statusText || `Request failed with status ${response.status}`;
 }
 
+export async function fetchAuthSession(): Promise<AuthSessionResponse> {
+  const response = await apiFetch('/api/auth/me');
+  if (!response.ok) {
+    throw new ApiError(response.status, await parseErrorMessage(response));
+  }
+  const json: unknown = await response.json();
+  return AuthSessionResponseSchema.parse(json);
+}
+
+export async function registerUser(input: {
+  email: string;
+  name: string;
+  password: string;
+}): Promise<User> {
+  const response = await apiFetch('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, await parseErrorMessage(response));
+  }
+  const json: unknown = await response.json();
+  return AuthMutationResponseSchema.parse(json).user;
+}
+
+export async function loginUser(input: {
+  email: string;
+  password: string;
+}): Promise<User> {
+  const response = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, await parseErrorMessage(response));
+  }
+  const json: unknown = await response.json();
+  return AuthMutationResponseSchema.parse(json).user;
+}
+
+export async function logoutUser(): Promise<void> {
+  const response = await apiFetch('/api/auth/logout', {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, await parseErrorMessage(response));
+  }
+}
+
+export function getGitHubAuthUrl(): string {
+  return `${env.VITE_API_URL}/api/auth/github`;
+}
+
 export async function fetchHealth(): Promise<HealthResponse> {
-  const response = await fetch(`${env.VITE_API_URL}/api/health`);
+  const response = await apiFetch('/api/health');
   const json: unknown = await response.json();
   return HealthResponseSchema.parse(json);
 }
@@ -58,7 +124,7 @@ const QueuedResponseSchema = z.object({
 });
 
 export async function submitRepo(repoUrl: string): Promise<SubmitRepoResult> {
-  const response = await fetch(`${env.VITE_API_URL}/api/repos`, {
+  const response = await apiFetch('/api/repos', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ repoUrl }),
@@ -84,9 +150,7 @@ export async function submitRepo(repoUrl: string): Promise<SubmitRepoResult> {
 }
 
 export async function fetchRepo(repoId: string): Promise<Repo> {
-  const response = await fetch(
-    `${env.VITE_API_URL}/api/repos/${encodeURIComponent(repoId)}`,
-  );
+  const response = await apiFetch(`/api/repos/${encodeURIComponent(repoId)}`);
   if (!response.ok) {
     throw new ApiError(response.status, await parseErrorMessage(response));
   }
@@ -99,7 +163,7 @@ const ReposListResponseSchema = z.object({
 });
 
 export async function fetchRepos(): Promise<RepoSummary[]> {
-  const response = await fetch(`${env.VITE_API_URL}/api/repos`);
+  const response = await apiFetch('/api/repos');
   if (!response.ok) {
     throw new ApiError(response.status, await parseErrorMessage(response));
   }
@@ -108,13 +172,49 @@ export async function fetchRepos(): Promise<RepoSummary[]> {
 }
 
 export async function deleteRepo(repoId: string): Promise<void> {
-  const response = await fetch(
-    `${env.VITE_API_URL}/api/repos/${encodeURIComponent(repoId)}`,
-    { method: 'DELETE' },
+  const response = await apiFetch(`/api/repos/${encodeURIComponent(repoId)}`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, await parseErrorMessage(response));
+  }
+}
+
+export type SyncRepoResult =
+  | { kind: 'upToDate'; repo: Repo }
+  | { kind: 'ready'; repo: Repo }
+  | { kind: 'indexing'; repoId: string };
+
+const SyncReadySchema = z.object({
+  upToDate: z.boolean(),
+  repo: RepoSchema,
+});
+
+const SyncQueuedSchema = z.object({
+  upToDate: z.boolean(),
+  repoId: z.string().min(1),
+  status: z.string(),
+});
+
+export async function syncRepo(repoId: string): Promise<SyncRepoResult> {
+  const response = await apiFetch(
+    `/api/repos/${encodeURIComponent(repoId)}/sync`,
+    { method: 'POST' },
   );
   if (!response.ok) {
     throw new ApiError(response.status, await parseErrorMessage(response));
   }
+  const json: unknown = await response.json();
+
+  const readyParsed = SyncReadySchema.safeParse(json);
+  if (readyParsed.success) {
+    return readyParsed.data.upToDate
+      ? { kind: 'upToDate', repo: readyParsed.data.repo }
+      : { kind: 'ready', repo: readyParsed.data.repo };
+  }
+
+  const queued = SyncQueuedSchema.parse(json);
+  return { kind: 'indexing', repoId: queued.repoId };
 }
 
 const RepoChatsResponseSchema = z.object({
@@ -125,8 +225,8 @@ const RepoChatsResponseSchema = z.object({
 export async function fetchRepoChats(
   repoId: string,
 ): Promise<ChatSessionSummary[]> {
-  const response = await fetch(
-    `${env.VITE_API_URL}/api/repos/${encodeURIComponent(repoId)}/chats`,
+  const response = await apiFetch(
+    `/api/repos/${encodeURIComponent(repoId)}/chats`,
   );
   if (!response.ok) {
     throw new ApiError(response.status, await parseErrorMessage(response));
@@ -159,8 +259,8 @@ export async function fetchRepoFile(
     .map((segment) => encodeURIComponent(segment))
     .join('/');
 
-  const response = await fetch(
-    `${env.VITE_API_URL}/api/repos/${encodeURIComponent(repoId)}/files/${encodedPath}`,
+  const response = await apiFetch(
+    `/api/repos/${encodeURIComponent(repoId)}/files/${encodedPath}`,
   );
   if (!response.ok) {
     throw new ApiError(response.status, await parseErrorMessage(response));
@@ -179,8 +279,8 @@ export async function fetchSessionMessages(
   repoId: string,
   sessionId: string,
 ): Promise<ChatMessage[]> {
-  const response = await fetch(
-    `${env.VITE_API_URL}/api/repos/${encodeURIComponent(repoId)}/sessions/${encodeURIComponent(sessionId)}`,
+  const response = await apiFetch(
+    `/api/repos/${encodeURIComponent(repoId)}/sessions/${encodeURIComponent(sessionId)}`,
   );
   if (!response.ok) {
     throw new ApiError(response.status, await parseErrorMessage(response));
@@ -193,8 +293,8 @@ export async function deleteChatSession(
   repoId: string,
   sessionId: string,
 ): Promise<void> {
-  const response = await fetch(
-    `${env.VITE_API_URL}/api/repos/${encodeURIComponent(repoId)}/sessions/${encodeURIComponent(sessionId)}`,
+  const response = await apiFetch(
+    `/api/repos/${encodeURIComponent(repoId)}/sessions/${encodeURIComponent(sessionId)}`,
     { method: 'DELETE' },
   );
   if (!response.ok) {
@@ -213,8 +313,8 @@ export async function streamRepoChat(params: {
   signal?: AbortSignal;
   onEvent: (event: ChatSseEvent) => void;
 }): Promise<void> {
-  const response = await fetch(
-    `${env.VITE_API_URL}/api/repos/${encodeURIComponent(params.repoId)}/chat`,
+  const response = await apiFetch(
+    `/api/repos/${encodeURIComponent(params.repoId)}/chat`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -253,10 +353,14 @@ export async function streamRepoChat(params: {
     }
 
     const rawData = dataLines.join('\n');
-    const parsedJson: unknown = JSON.parse(rawData);
-    const parsedEvent = ChatSseEventSchema.safeParse(parsedJson);
-    if (parsedEvent.success) {
-      params.onEvent(parsedEvent.data);
+    try {
+      const parsedJson: unknown = JSON.parse(rawData);
+      const parsedEvent = ChatSseEventSchema.safeParse(parsedJson);
+      if (parsedEvent.success) {
+        params.onEvent(parsedEvent.data);
+      }
+    } catch {
+      // Ignore malformed SSE JSON frames so valid subsequent frames still stream.
     }
   };
 

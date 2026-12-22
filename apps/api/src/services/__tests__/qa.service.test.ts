@@ -124,6 +124,7 @@ describe('qa.service', () => {
     const result = await streamRepoChatAnswer({
       config,
       redis: {} as Redis,
+      userId: 'user-test-1',
       repo: fakeRepo,
       sessionId: 'sess-live',
       userMessage: 'hello!',

@@ -1,3 +1,4 @@
+import { parseCorsOrigins } from '@askrepo/shared';
 import { createPineconeClient } from '@askrepo/shared/db';
 import { env } from './config/env.js';
 import { createRedisClient, disconnectRedis } from './db/redis.js';
@@ -13,6 +14,14 @@ async function bootstrap(): Promise<void> {
   console.log('[api] connected to Redis');
 
   const ingestionQueue = createIngestionQueue(redis);
+
+  const primaryOrigin =
+    parseCorsOrigins(env.CORS_ORIGIN)[0] ?? 'http://localhost:5173';
+  const appPublicUrl = env.APP_PUBLIC_URL ?? primaryOrigin;
+  const apiPublicUrl = env.API_PUBLIC_URL ?? `http://localhost:${env.API_PORT}`;
+  const cookieSecure =
+    env.COOKIE_SECURE ??
+    (env.NODE_ENV === 'production' && appPublicUrl.startsWith('https://'));
 
   const app = createApp({
     corsOrigin: env.CORS_ORIGIN,
@@ -35,6 +44,21 @@ async function bootstrap(): Promise<void> {
     rateLimits: {
       ingestPerHour: env.RATE_LIMIT_INGEST_PER_HOUR,
       chatPerHour: env.RATE_LIMIT_CHAT_PER_HOUR,
+    },
+    auth: {
+      sessionTtlSeconds: env.AUTH_SESSION_TTL_SECONDS,
+      cookieSecure,
+      appPublicUrl,
+      apiPublicUrl,
+      ...(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
+        ? {
+            githubOAuth: {
+              clientId: env.GITHUB_CLIENT_ID,
+              clientSecret: env.GITHUB_CLIENT_SECRET,
+              callbackUrl: env.GITHUB_CALLBACK_URL,
+            },
+          }
+        : {}),
     },
     githubToken: env.GITHUB_TOKEN,
   });

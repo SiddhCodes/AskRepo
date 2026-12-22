@@ -4,18 +4,22 @@ import type { ChatRole, ChatSessionSummary, Citation } from '../schemas.js';
 import type { ChatMessageRecord } from './types.js';
 
 /**
- * Redis key helpers for chat conversations.
+ * Redis key helpers for user-scoped chat conversations.
  *
  * Layout in Redis:
- * - `askrepo:chat:sessions:${repoId}` (Sorted Set): sessionId -> last message timestamp
- * - `askrepo:chat:messages:${repoId}:${sessionId}` (List): JSON-serialized ChatMessageRecord items in chronological order
+ * - `askrepo:chat:sessions:${userId}:${repoId}` (Sorted Set): sessionId -> last message timestamp
+ * - `askrepo:chat:messages:${userId}:${repoId}:${sessionId}` (List): JSON-serialized ChatMessageRecord items
  */
-function repoSessionsKey(repoId: string): string {
-  return `askrepo:chat:sessions:${repoId}`;
+function repoSessionsKey(userId: string, repoId: string): string {
+  return `askrepo:chat:sessions:${userId}:${repoId}`;
 }
 
-function sessionMessagesKey(repoId: string, sessionId: string): string {
-  return `askrepo:chat:messages:${repoId}:${sessionId}`;
+function sessionMessagesKey(
+  userId: string,
+  repoId: string,
+  sessionId: string,
+): string {
+  return `askrepo:chat:messages:${userId}:${repoId}:${sessionId}`;
 }
 
 function parseMessage(raw: string): ChatMessageRecord | null {
@@ -27,11 +31,12 @@ function parseMessage(raw: string): ChatMessageRecord | null {
 }
 
 /**
- * Appends a user or assistant message to a chat session and updates its activity timestamp.
+ * Appends a user or assistant message to a user-scoped chat session and updates its activity timestamp.
  */
 export async function addChatMessage(
   redis: Redis,
   input: {
+    userId: string;
     repoId: string;
     sessionId: string;
     role: ChatRole;
@@ -53,18 +58,26 @@ export async function addChatMessage(
 
   await redis
     .multi()
-    .rpush(sessionMessagesKey(input.repoId, input.sessionId), JSON.stringify(record))
-    .zadd(repoSessionsKey(input.repoId), createdAt.getTime(), input.sessionId)
+    .rpush(
+      sessionMessagesKey(input.userId, input.repoId, input.sessionId),
+      JSON.stringify(record),
+    )
+    .zadd(
+      repoSessionsKey(input.userId, input.repoId),
+      createdAt.getTime(),
+      input.sessionId,
+    )
     .exec();
 
   return record;
 }
 
 /**
- * Fetches the most recent `limit` messages for a session, returned oldest-to-newest.
+ * Fetches the most recent `limit` messages for a user's session, returned oldest-to-newest.
  */
 export async function getRecentChatMessages(
   redis: Redis,
+  userId: string,
   repoId: string,
   sessionId: string,
   limit: number,
@@ -74,7 +87,7 @@ export async function getRecentChatMessages(
   }
 
   const rawMessages = await redis.lrange(
-    sessionMessagesKey(repoId, sessionId),
+    sessionMessagesKey(userId, repoId, sessionId),
     -limit,
     -1,
   );
@@ -84,15 +97,16 @@ export async function getRecentChatMessages(
 }
 
 /**
- * Fetches all messages for a chat session in chronological order.
+ * Fetches all messages for a user's chat session in chronological order.
  */
 export async function getSessionMessages(
   redis: Redis,
+  userId: string,
   repoId: string,
   sessionId: string,
 ): Promise<ChatMessageRecord[]> {
   const rawMessages = await redis.lrange(
-    sessionMessagesKey(repoId, sessionId),
+    sessionMessagesKey(userId, repoId, sessionId),
     0,
     -1,
   );
@@ -102,15 +116,16 @@ export async function getSessionMessages(
 }
 
 /**
- * Lists recent chat sessions for a repository with a short title derived from the first user prompt.
+ * Lists recent chat sessions for a user and repository with a short title derived from the first prompt.
  */
 export async function listRepoChatSessions(
   redis: Redis,
+  userId: string,
   repoId: string,
   limit = 50,
 ): Promise<ChatSessionSummary[]> {
   const entries = await redis.zrevrange(
-    repoSessionsKey(repoId),
+    repoSessionsKey(userId, repoId),
     0,
     Math.max(0, limit - 1),
     'WITHSCORES',
@@ -135,10 +150,9 @@ export async function listRepoChatSessions(
     return [];
   }
 
-  // Batch-read message counts and the first few messages for all sessions in one Redis round-trip.
   const pipeline = redis.pipeline();
   for (const session of sessions) {
-    const key = sessionMessagesKey(repoId, session.sessionId);
+    const key = sessionMessagesKey(userId, repoId, session.sessionId);
     pipeline.llen(key);
     pipeline.lrange(key, 0, 5);
   }
@@ -186,38 +200,40 @@ export async function listRepoChatSessions(
 }
 
 /**
- * Deletes a single chat session and returns how many messages were removed.
+ * Deletes a single user-scoped chat session and returns how many messages were removed.
  */
 export async function deleteChatSession(
   redis: Redis,
+  userId: string,
   repoId: string,
   sessionId: string,
 ): Promise<{ deletedCount: number }> {
-  const key = sessionMessagesKey(repoId, sessionId);
+  const key = sessionMessagesKey(userId, repoId, sessionId);
   const deletedCount = await redis.llen(key);
 
   await redis
     .multi()
     .del(key)
-    .zrem(repoSessionsKey(repoId), sessionId)
+    .zrem(repoSessionsKey(userId, repoId), sessionId)
     .exec();
 
   return { deletedCount };
 }
 
 /**
- * Deletes every chat session and message belonging to a repository.
+ * Deletes all chat sessions and messages belonging to one user for a repository.
  */
 export async function deleteAllRepoChats(
   redis: Redis,
+  userId: string,
   repoId: string,
 ): Promise<void> {
-  const sessionsKey = repoSessionsKey(repoId);
+  const sessionsKey = repoSessionsKey(userId, repoId);
   const sessionIds = await redis.zrange(sessionsKey, 0, -1);
 
   const multi = redis.multi().del(sessionsKey);
   for (const sessionId of sessionIds) {
-    multi.del(sessionMessagesKey(repoId, sessionId));
+    multi.del(sessionMessagesKey(userId, repoId, sessionId));
   }
   await multi.exec();
 }

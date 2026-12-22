@@ -23,6 +23,14 @@ function repoFileTreeKey(repoId: string): string {
   return `askrepo:repo:${repoId}:file_tree`;
 }
 
+function repoUsersKey(repoId: string): string {
+  return `askrepo:repo:${repoId}:users`;
+}
+
+function userReposKey(userId: string): string {
+  return `askrepo:user:${userId}:repos`;
+}
+
 function commitLookupField(repoUrl: string, commitSha: string): string {
   return `${repoUrl}#${commitSha}`;
 }
@@ -266,10 +274,15 @@ export async function deleteRepoRecord(
   repoId: string,
 ): Promise<void> {
   const current = await getRepoById(redis, repoId, { includeFileTree: false });
+  const userIds = await redis.smembers(repoUsersKey(repoId));
   const multi = redis
     .multi()
-    .del(repoSummaryKey(repoId), repoFileTreeKey(repoId))
+    .del(repoSummaryKey(repoId), repoFileTreeKey(repoId), repoUsersKey(repoId))
     .zrem(REPOS_INDEX_KEY, repoId);
+
+  for (const userId of userIds) {
+    multi.zrem(userReposKey(userId), repoId);
+  }
 
   if (current) {
     multi.hdel(
@@ -279,4 +292,90 @@ export async function deleteRepoRecord(
   }
 
   await multi.exec();
+}
+
+/**
+ * Links a repository to a user's personal library so multiple users can share
+ * the same public Pinecone index without duplicate embeddings.
+ */
+export async function addRepoToUserLibrary(
+  redis: Redis,
+  userId: string,
+  repoId: string,
+): Promise<void> {
+  await redis
+    .multi()
+    .zadd(userReposKey(userId), Date.now(), repoId)
+    .sadd(repoUsersKey(repoId), userId)
+    .exec();
+}
+
+/**
+ * Checks whether a repository belongs to the user's library.
+ */
+export async function userHasRepoAccess(
+  redis: Redis,
+  userId: string,
+  repoId: string,
+): Promise<boolean> {
+  const score = await redis.zscore(userReposKey(userId), repoId);
+  return score !== null;
+}
+
+/**
+ * Lists all repositories in a specific user's library, sorted by most recently added/updated.
+ */
+export async function listUserRepoSummaries(
+  redis: Redis,
+  userId: string,
+): Promise<RepoSummaryRecord[]> {
+  const repoIds = await redis.zrevrange(userReposKey(userId), 0, -1);
+  if (repoIds.length === 0) {
+    return [];
+  }
+
+  const rawValues = await redis.mget(repoIds.map(repoSummaryKey));
+  const summaries: RepoSummaryRecord[] = [];
+  const staleIds: string[] = [];
+
+  for (let i = 0; i < repoIds.length; i++) {
+    const repoId = repoIds[i]!;
+    const parsed = parseJson<RepoSummaryRecord>(rawValues[i]);
+    if (parsed) {
+      summaries.push(parsed);
+    } else {
+      staleIds.push(repoId);
+    }
+  }
+
+  if (staleIds.length > 0) {
+    await redis.zrem(userReposKey(userId), ...staleIds);
+  }
+
+  summaries.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return summaries;
+}
+
+/**
+ * Removes a repository from a user's library and reports how many users still reference it.
+ */
+export async function removeRepoFromUserLibrary(
+  redis: Redis,
+  userId: string,
+  repoId: string,
+): Promise<{ removed: boolean; remainingUsersCount: number }> {
+  const results = await redis
+    .multi()
+    .zrem(userReposKey(userId), repoId)
+    .srem(repoUsersKey(repoId), userId)
+    .scard(repoUsersKey(repoId))
+    .exec();
+
+  const zremCount = results?.[0]?.[1];
+  const remainingUsers = results?.[2]?.[1];
+
+  return {
+    removed: typeof zremCount === 'number' && zremCount > 0,
+    remainingUsersCount: typeof remainingUsers === 'number' ? remainingUsers : 0,
+  };
 }

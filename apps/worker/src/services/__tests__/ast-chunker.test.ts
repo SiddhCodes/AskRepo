@@ -205,6 +205,44 @@ describe('ast-chunker', () => {
     );
   });
 
+  it('preserves class properties between methods and closing braces in large classes', () => {
+    const source = [
+      'export class ServiceWithFields {',
+      '  private readonly prefix = "v1";',
+      '',
+      '  firstMethod(a: number): number {',
+      '    return a + 1;',
+      '  }',
+      '',
+      '  private readonly midField = "keep-me";',
+      '',
+      '  secondMethod(b: number): number {',
+      '    return b + 2;',
+      '  }',
+      '}',
+    ].join('\n');
+
+    const chunks = extractAstChunks({
+      filePath: 'src/fields-service.ts',
+      language: 'typescript',
+      content: source,
+      options: {
+        maxLinesPerChunk: 5,
+        maxCharsPerChunk: 120,
+        overlapLines: 1,
+        mergeSmallChunks: false,
+      },
+    });
+
+    const combined = chunks.map((c) => c.content).join('\n');
+    expect(combined).toContain('private readonly prefix = "v1";');
+    expect(combined).toContain('private readonly midField = "keep-me";');
+    expect(chunks[chunks.length - 1]?.endLine).toBe(13);
+    for (const chunk of chunks) {
+      assertChunkMatchesLines(source, chunk.startLine, chunk.endLine, chunk.content);
+    }
+  });
+
   it('uses line-aware fallback splitter for Markdown, JSON, Go, and Rust', () => {
     const mdLines = Array.from({ length: 45 }, (_, i) => `Line ${i + 1}: documentation content`);
     const mdSource = mdLines.join('\n');

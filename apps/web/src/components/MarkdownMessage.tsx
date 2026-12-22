@@ -8,8 +8,8 @@ import { tokenizeCodeLines } from '../lib/shiki';
 import { useTheme } from '../lib/theme';
 
 const CITATION_LINK_PREFIX = '#cite:';
-const CITATION_INLINE_REGEX = /\[([^\[\]\s:]+):L(\d+)(?:-L(\d+))?\]/g;
-const SINGLE_CITATION_EXACT = /^\[([^\[\]\s:]+):L(\d+)(?:-L(\d+))?\]$/;
+const CITATION_INLINE_REGEX = /\[([^[\]\s:]+):L(\d+)(?:-L(\d+))?\]/g;
+const SINGLE_CITATION_EXACT = /^\[([^[\]\s:]+):L(\d+)(?:-L(\d+))?\]$/;
 
 function transformCitationsToLinks(markdown: string): string {
   // Split on fenced code blocks and inline code so code samples remain untouched

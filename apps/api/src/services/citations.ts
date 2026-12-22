@@ -1,7 +1,7 @@
 import type { Citation } from '@askrepo/shared';
 
 export const CITATION_REGEX =
-  /\[([^\[\]\s:]+):L(\d+)(?:-L(\d+))?\]/g;
+  /\[([^[\]\s:]+):L(\d+)(?:-L(\d+))?\]/g;
 
 export function parseCitations(markdownText: string): Citation[] {
   const citations: Citation[] = [];

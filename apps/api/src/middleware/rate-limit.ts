@@ -22,11 +22,14 @@ redis.call('PEXPIRE', key, ttlMs)
 return { 1, count + 1, now }
 `;
 
+import type { AuthenticatedRequest } from './auth.js';
+
 export interface RateLimitOptions {
   redis: Redis;
   prefix: string;
   windowMs: number;
   maxRequests: number;
+  keyBy?: 'ip' | 'userOrIp';
 }
 
 export function createSlidingWindowRateLimiter({
@@ -34,14 +37,20 @@ export function createSlidingWindowRateLimiter({
   prefix,
   windowMs,
   maxRequests,
+  keyBy = 'userOrIp',
 }: RateLimitOptions) {
   return async (
     req: Request,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    const authReq = req as AuthenticatedRequest;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    const key = `ratelimit:${prefix}:${clientIp}`;
+    const subject =
+      keyBy === 'userOrIp' && authReq.user?.id
+        ? `user:${authReq.user.id}`
+        : `ip:${clientIp}`;
+    const key = `ratelimit:${prefix}:${subject}`;
     const now = Date.now();
     const windowStart = now - windowMs;
     const member = `${now}-${randomUUID()}`;

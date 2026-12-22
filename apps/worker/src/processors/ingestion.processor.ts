@@ -13,6 +13,7 @@ import {
   deleteRepoChunks,
   getRepoById,
   markRepoReady,
+  repoExists,
   updateRepoStage,
   upsertCodeChunks,
   type CodeChunkUploadInput,
@@ -203,6 +204,20 @@ export async function processIngestionJob(
       },
     });
 
+    // Guard against the repo being deleted by all users while embeddings were generating.
+    if (!(await repoExists(publisher, payload.repoId))) {
+      await deleteRepoChunks(
+        config.pinecone,
+        config.pineconeIndexName,
+        payload.repoId,
+      );
+      return {
+        repoId: payload.repoId,
+        status: 'FAILED',
+        totalChunks: 0,
+      };
+    }
+
     // Stage 4: PERSIST & MARK READY
     await deleteRepoChunks(
       config.pinecone,
@@ -236,6 +251,19 @@ export async function processIngestionJob(
       chunks: chunkInputs,
       batchSize: config.chunkInsertBatchSize ?? PINECONE_UPSERT_BATCH_SIZE,
     });
+
+    if (!(await repoExists(publisher, payload.repoId))) {
+      await deleteRepoChunks(
+        config.pinecone,
+        config.pineconeIndexName,
+        payload.repoId,
+      );
+      return {
+        repoId: payload.repoId,
+        status: 'FAILED',
+        totalChunks: 0,
+      };
+    }
 
     await markRepoReady(publisher, payload.repoId, {
       fileTree,

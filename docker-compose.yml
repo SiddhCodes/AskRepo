@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     ports:
       - "6381:6379"
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data
     healthcheck:
@@ -14,5 +14,92 @@ services:
       timeout: 3s
       retries: 5
 
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: askrepo-api
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      API_PORT: 3001
+      REDIS_URL: redis://redis:6379
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:5173}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3001}
+      AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env (min 32 chars)}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      PINECONE_API_KEY: ${PINECONE_API_KEY:?Set PINECONE_API_KEY in .env}
+      PINECONE_INDEX_NAME: ${PINECONE_INDEX_NAME:-askrepo-chunks}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in .env}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-}
+      GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-2.5-flash}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
+      GEMINI_THINKING_BUDGET: ${GEMINI_THINKING_BUDGET:-0}
+      RAG_TOP_K: ${RAG_TOP_K:-8}
+      RAG_SEARCH_LIMIT: ${RAG_SEARCH_LIMIT:-15}
+      RAG_RRF_K: ${RAG_RRF_K:-60}
+      RAG_MAX_TOOL_ROUNDS: ${RAG_MAX_TOOL_ROUNDS:-2}
+      RAG_HISTORY_LIMIT: ${RAG_HISTORY_LIMIT:-6}
+      RAG_MAX_READ_FILE_LINES: ${RAG_MAX_READ_FILE_LINES:-250}
+      RATE_LIMIT_INGEST_PER_HOUR: ${RATE_LIMIT_INGEST_PER_HOUR:-5}
+      RATE_LIMIT_CHAT_PER_HOUR: ${RATE_LIMIT_CHAT_PER_HOUR:-30}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    container_name: askrepo-worker
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      REDIS_URL: redis://redis:6379
+      PINECONE_API_KEY: ${PINECONE_API_KEY:?Set PINECONE_API_KEY in .env}
+      PINECONE_INDEX_NAME: ${PINECONE_INDEX_NAME:-askrepo-chunks}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in .env}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      CLONE_TEMP_DIR: /tmp/askrepo-repos
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-100}
+      EMBEDDING_MAX_TOKENS_PER_BATCH: ${EMBEDDING_MAX_TOKENS_PER_BATCH:-30000}
+      EMBEDDING_BATCH_DELAY_MS: ${EMBEDDING_BATCH_DELAY_MS:-0}
+      EMBEDDING_CONCURRENCY: ${EMBEDDING_CONCURRENCY:-3}
+      EMBEDDING_MAX_RETRIES: ${EMBEDDING_MAX_RETRIES:-5}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
+      CHUNK_INSERT_BATCH_SIZE: ${CHUNK_INSERT_BATCH_SIZE:-100}
+    volumes:
+      - worker_tmp:/tmp/askrepo-repos
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:3001}
+        VITE_EXAMPLE_REPOS: ${VITE_EXAMPLE_REPOS:-https://github.com/honojs/hono,https://github.com/colinhacks/zod,https://github.com/expressjs/express}
+    container_name: askrepo-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-5173}:80"
+
 volumes:
   redis_data:
+  worker_tmp:

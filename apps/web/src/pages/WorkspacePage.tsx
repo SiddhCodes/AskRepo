@@ -7,8 +7,10 @@ import {
   GitBranch,
   GitCommit,
   Loader2,
+  LogOut,
   MessageSquare,
   PanelLeft,
+  RefreshCw,
 } from 'lucide-react';
 import type { Citation, Repo } from '@askrepo/shared';
 import { ChatPanel } from '../components/ChatPanel';
@@ -18,13 +20,15 @@ import { IngestionStepper } from '../components/IngestionStepper';
 import { RepoSwitcher } from '../components/RepoSwitcher';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { Kbd } from '../components/ui/Kbd';
-import { fetchRepo } from '../lib/api';
+import { fetchRepo, syncRepo } from '../lib/api';
+import { useAuth } from '../lib/auth';
 
 type MobileTab = 'files' | 'code' | 'chat';
 
 export function WorkspacePage() {
   const { repoId } = useParams<{ repoId: string }>();
   const navigate = useNavigate();
+  const { logout } = useAuth();
 
   const [repo, setRepo] = useState<Repo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -37,6 +41,7 @@ export function WorkspacePage() {
 
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [highlightRange, setHighlightRange] = useState<LineRange | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   const fileFilterRef = useRef<HTMLInputElement | null>(null);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -58,6 +63,36 @@ export function WorkspacePage() {
       setLoading(false);
     }
   }, []);
+
+  const handleSyncLatest = useCallback(async () => {
+    if (!repo || syncing) return;
+    setSyncing(true);
+    try {
+      const result = await syncRepo(repo.id);
+      if (result.kind === 'upToDate') {
+        return;
+      }
+      if (result.kind === 'ready') {
+        if (result.repo.id !== repo.id) {
+          void navigate(`/repo/${result.repo.id}`, { replace: true });
+        } else {
+          setRepo(result.repo);
+        }
+        return;
+      }
+      if (result.repoId !== repo.id) {
+        void navigate(`/repo/${result.repoId}`, { replace: true });
+      } else {
+        void loadRepo(result.repoId);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to sync latest commit.',
+      );
+    } finally {
+      setSyncing(false);
+    }
+  }, [repo, syncing, navigate, loadRepo]);
 
   useEffect(() => {
     if (!repoId) {
@@ -325,6 +360,17 @@ export function WorkspacePage() {
             <GitCommit className="h-3 w-3" />
             {repo.commitSha.slice(0, 7)}
           </span>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncLatest()}
+            title="Check for newer commits on GitHub"
+            aria-label="Check for newer commits on GitHub"
+            className="hidden h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border border-[var(--gray-200)] bg-[var(--bg-100)] text-[var(--gray-900)] transition hover:bg-[var(--gray-100)] hover:text-[var(--gray-1000)] disabled:opacity-45 md:inline-flex"
+          >
+            <RefreshCw className={`h-3 w-3 ${syncing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -438,6 +484,16 @@ export function WorkspacePage() {
           >
             Dashboard
           </Link>
+
+          <button
+            type="button"
+            onClick={() => void logout()}
+            title="Sign out"
+            aria-label="Sign out"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[6px] border border-[var(--gray-200)] bg-[var(--bg-100)] text-[var(--gray-1000)] transition hover:bg-[var(--gray-100)]"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+          </button>
         </div>
       </header>
 

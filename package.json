@@ -13,15 +13,23 @@
     "dev": "turbo run dev",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck && tsc -p tsconfig.scripts.json --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "clean": "turbo run clean",
     "db:setup-indexes": "tsx scripts/setup-indexes.ts"
   },
   "devDependencies": {
     "@askrepo/shared": "workspace:*",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.10.5",
     "dotenv": "^16.4.7",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "prettier": "^3.10.3",
     "tsx": "^4.19.2",
     "turbo": "^2.3.3",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.77.0"
   }
 }

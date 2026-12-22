@@ -230,6 +230,7 @@ export type SseEventEmitter = (event: ChatSseEvent) => void;
 export async function streamRepoChatAnswer(params: {
   config: RagRuntimeConfig;
   redis: Redis;
+  userId: string;
   repo: RepoRecord;
   sessionId: string;
   userMessage: string;
@@ -239,7 +240,7 @@ export async function streamRepoChatAnswer(params: {
   retrieveChunks?: RetrieveChunksFn;
   chatStore?: ChatStoreOps;
 }): Promise<{ messageId: string; content: string; citations: Citation[] }> {
-  const { config, redis, repo, sessionId, userMessage, emit, abortSignal } = params;
+  const { config, redis, userId, repo, sessionId, userMessage, emit, abortSignal } = params;
   const repoId = repo.id;
 
   const retrieve = params.retrieveChunks ?? retrieveRelevantChunks;
@@ -256,7 +257,7 @@ export async function streamRepoChatAnswer(params: {
 
   const [recentMessages, retrievedChunks] = await Promise.all([
     config.historyLimit > 0
-      ? chatOps.getRecentChatMessages(redis, repoId, sessionId, config.historyLimit)
+      ? chatOps.getRecentChatMessages(redis, userId, repoId, sessionId, config.historyLimit)
       : Promise.resolve<ChatMessageRecord[]>([]),
     retrieve({
       apiKey: config.apiKey,
@@ -272,6 +273,7 @@ export async function streamRepoChatAnswer(params: {
   ]);
 
   await chatOps.addChatMessage(redis, {
+    userId,
     repoId,
     sessionId,
     role: 'user',
@@ -457,6 +459,7 @@ export async function streamRepoChatAnswer(params: {
   });
 
   const savedAssistant = await chatOps.addChatMessage(redis, {
+    userId,
     repoId,
     sessionId,
     role: 'assistant',

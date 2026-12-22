@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type MouseEvent,
 } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Code2,
@@ -15,6 +15,8 @@ import {
   GitBranch,
   GitCommit,
   Loader2,
+  LogOut,
+  RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -32,7 +34,9 @@ import {
   deleteRepo,
   fetchRepos,
   submitRepo,
+  syncRepo,
 } from '../lib/api';
+import { useAuth } from '../lib/auth';
 
 function formatShortDate(iso: string): string {
   const ts = Date.parse(iso);
@@ -43,11 +47,13 @@ function formatShortDate(iso: string): string {
   });
 }
 
-export function LandingPage() {
+export function DashboardPage() {
   const navigate = useNavigate();
+  const { user, logout, refreshSession } = useAuth();
 
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [loadingRepos, setLoadingRepos] = useState(true);
+  const [reposError, setReposError] = useState<string | null>(null);
 
   const [repoUrl, setRepoUrl] = useState('');
   const [touched, setTouched] = useState(false);
@@ -57,20 +63,29 @@ export function LandingPage() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadRepos = useCallback(async () => {
     try {
+      setReposError(null);
       const repoList = await fetchRepos();
       setRepos(repoList);
-    } catch {
-      // Keep current list on transient fetch errors
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await refreshSession();
+        return;
+      }
+      setReposError(
+        err instanceof Error ? err.message : 'Unable to load repositories.',
+      );
     } finally {
       setLoadingRepos(false);
     }
-  }, []);
+  }, [refreshSession]);
 
   useEffect(() => {
     void loadRepos();
@@ -163,16 +178,61 @@ export function LandingPage() {
     if (deletingId) return;
 
     setDeletingId(repoId);
+    setReposError(null);
     try {
       await deleteRepo(repoId);
       setRepos((prev) => prev.filter((r) => r.id !== repoId));
       if (indexingRepoId === repoId) {
         setIndexingRepoId(null);
       }
-    } catch {
-      // Keep state on error
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await refreshSession();
+        return;
+      }
+      setReposError(
+        err instanceof Error ? err.message : 'Failed to delete repository.',
+      );
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleSyncRepo = async (
+    event: MouseEvent<HTMLButtonElement>,
+    repo: RepoSummary,
+  ) => {
+    event.stopPropagation();
+    if (syncingId || deletingId) return;
+
+    setSyncingId(repo.id);
+    setReposError(null);
+    setSyncMessage(null);
+    try {
+      const result = await syncRepo(repo.id);
+      if (result.kind === 'upToDate') {
+        setSyncMessage(
+          `${repo.owner}/${repo.name} is already up to date (${result.repo.commitSha.slice(0, 7)}).`,
+        );
+      } else if (result.kind === 'ready') {
+        setSyncMessage(
+          `${repo.owner}/${repo.name} updated to ${result.repo.commitSha.slice(0, 7)}.`,
+        );
+        await loadRepos();
+      } else {
+        setIndexingRepoId(result.repoId);
+        await loadRepos();
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await refreshSession();
+        return;
+      }
+      setReposError(
+        err instanceof Error ? err.message : 'Failed to sync repository.',
+      );
+    } finally {
+      setSyncingId(null);
     }
   };
 
@@ -193,16 +253,44 @@ export function LandingPage() {
       <main className="mx-auto max-w-5xl px-6 py-6">
         {/* Compact Header */}
         <header className="mb-6 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+          <Link to="/" className="flex items-center gap-2.5">
             <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--gray-1000)] text-[var(--bg-100)]">
               <Code2 className="h-4 w-4" />
             </span>
             <span className="text-[14px] font-semibold tracking-tight text-[var(--gray-1000)]">
               AskRepo
             </span>
-          </div>
+          </Link>
 
-          <ThemeToggle />
+          <div className="flex items-center gap-2">
+            {user && (
+              <div className="hidden items-center gap-2 rounded-[6px] border border-[var(--gray-200)] bg-[var(--bg-100)] px-2.5 py-1 text-xs sm:flex">
+                {user.avatarUrl && (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.name}
+                    className="h-4 w-4 rounded-full"
+                  />
+                )}
+                <span className="max-w-[160px] truncate font-medium text-[var(--gray-1000)]">
+                  {user.githubUsername ? `@${user.githubUsername}` : user.name}
+                </span>
+              </div>
+            )}
+
+            <ThemeToggle />
+
+            <button
+              type="button"
+              onClick={() => void logout()}
+              title="Sign out"
+              aria-label="Sign out"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--gray-200)] bg-[var(--bg-100)] px-2.5 text-xs font-medium text-[var(--gray-1000)] transition hover:bg-[var(--gray-100)]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
+          </div>
         </header>
 
         {/* Paste & Index Repository Card */}
@@ -333,6 +421,18 @@ export function LandingPage() {
             )}
           </div>
 
+          {reposError && (
+            <div className="mb-4 rounded-[6px] border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200">
+              {reposError}
+            </div>
+          )}
+
+          {syncMessage && (
+            <div className="mb-4 rounded-[6px] border border-[var(--gray-200)] bg-[var(--bg-100)] px-3 py-2 text-xs text-[var(--gray-1000)]">
+              {syncMessage}
+            </div>
+          )}
+
           {loadingRepos ? (
             <div className="flex h-40 items-center justify-center gap-2 rounded-[8px] border border-[var(--gray-200)] bg-[var(--bg-100)] text-[13px] text-[var(--gray-900)]">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -416,6 +516,21 @@ export function LandingPage() {
                           />
                           {isReady ? 'Ready' : isFailed ? 'Failed' : repo.status}
                         </span>
+
+                        {(isReady || isFailed) && (
+                          <button
+                            type="button"
+                            disabled={syncingId === repo.id || isDeleting}
+                            onClick={(e) => void handleSyncRepo(e, repo)}
+                            title={`Sync latest commit for ${repo.owner}/${repo.name}`}
+                            aria-label={`Sync latest commit for ${repo.owner}/${repo.name}`}
+                            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--gray-700)] opacity-70 transition hover:bg-[var(--gray-100)] hover:text-[var(--gray-1000)] group-hover:opacity-100 disabled:opacity-40"
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 ${syncingId === repo.id ? 'animate-spin' : ''}`}
+                            />
+                          </button>
+                        )}
 
                         <button
                           type="button"

@@ -88,6 +88,36 @@ export interface CodeChunkUploadInput {
   embedding: number[];
 }
 
+/**
+ * User account persisted in Redis.
+ */
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl?: string;
+  passwordHash?: string;
+  githubId?: string;
+  githubUsername?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Safe public projection of a user returned over HTTP.
+ */
+export type PublicUser = Omit<UserRecord, 'passwordHash' | 'githubId'>;
+
+/**
+ * Authenticated session persisted in Redis with a TTL.
+ */
+export interface AuthSessionRecord {
+  sessionId: string;
+  userId: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
 // Repo IDs are UUIDs or safe URL-friendly strings (no spaces, slashes, or colons).
 const SAFE_REPO_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
 

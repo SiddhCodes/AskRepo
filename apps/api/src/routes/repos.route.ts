@@ -1,4 +1,4 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, type Response } from 'express';
 import type { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import {
@@ -14,6 +14,7 @@ import {
   type RepoStatus,
 } from '@askrepo/shared';
 import {
+  addRepoToUserLibrary,
   deleteAllRepoChats,
   deleteChatSession,
   deleteRepoChunks,
@@ -23,12 +24,18 @@ import {
   getSessionMessages,
   isValidRepoId,
   listRepoChatSessions,
-  listRepoSummaries,
-  repoExists,
+  listUserRepoSummaries,
+  removeRepoFromUserLibrary,
   upsertQueuedRepo,
+  userHasRepoAccess,
   type RepoRecord,
   type RepoSummaryRecord,
 } from '@askrepo/shared/db';
+import {
+  getAuthenticatedUser,
+  requireAuth,
+  type AuthenticatedRequest,
+} from '../middleware/auth.js';
 import { createSlidingWindowRateLimiter } from '../middleware/rate-limit.js';
 import { fetchGitHubRepoMetadata } from '../services/github.service.js';
 import {
@@ -149,11 +156,15 @@ export function createReposRouter({
   const router = Router();
   const ONE_HOUR_MS = 60 * 60 * 1000;
 
+  // All repository, file, and chat endpoints require an authenticated user.
+  router.use(requireAuth);
+
   const ingestRateLimiter = createSlidingWindowRateLimiter({
     redis,
     prefix: 'repos-ingest',
     windowMs: ONE_HOUR_MS,
     maxRequests: rateLimits.ingestPerHour,
+    keyBy: 'userOrIp',
   });
 
   const chatRateLimiter = createSlidingWindowRateLimiter({
@@ -161,17 +172,31 @@ export function createReposRouter({
     prefix: 'repos-chat',
     windowMs: ONE_HOUR_MS,
     maxRequests: rateLimits.chatPerHour,
+    keyBy: 'userOrIp',
   });
 
-  router.get('/', async (_req: Request, res: Response) => {
-    const repos = await listRepoSummaries(redis);
+  async function assertRepoAccess(userId: string, repoId: unknown): Promise<string> {
+    if (!isValidRepoId(repoId)) {
+      throw new HttpError(400, 'Invalid repoId parameter');
+    }
+    const hasAccess = await userHasRepoAccess(redis, userId, repoId);
+    if (!hasAccess) {
+      throw new HttpError(404, 'Repository not found');
+    }
+    return repoId;
+  }
+
+  router.get('/', async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const repos = await listUserRepoSummaries(redis, user.id);
 
     res.status(200).json({
       repos: repos.map(serializeRepoSummary),
     });
   });
 
-  router.post('/', ingestRateLimiter, async (req: Request, res: Response) => {
+  router.post('/', ingestRateLimiter, async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
     const parsed = IngestRepoRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new HttpError(400, 'Invalid request body', parsed.error.flatten());
@@ -194,11 +219,13 @@ export function createReposRouter({
 
     if (existing) {
       if (existing.status === 'READY') {
+        await addRepoToUserLibrary(redis, user.id, existing.id);
         res.status(200).json(serializeRepo(existing));
         return;
       }
 
       if (IN_PROGRESS_STATUSES.has(existing.status)) {
+        await addRepoToUserLibrary(redis, user.id, existing.id);
         res.status(202).json(serializeRepo(existing));
         return;
       }
@@ -213,6 +240,7 @@ export function createReposRouter({
     });
 
     const repoId = upserted.id;
+    await addRepoToUserLibrary(redis, user.id, repoId);
 
     if (isExisting) {
       await deleteRepoChunks(
@@ -235,11 +263,157 @@ export function createReposRouter({
     });
   });
 
-  router.get('/:repoId', async (req: Request, res: Response) => {
-    const repoId = req.params['repoId'];
-    if (!isValidRepoId(repoId)) {
-      throw new HttpError(400, 'Invalid repoId parameter');
+  router.post('/:repoId/sync', ingestRateLimiter, async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const currentRepoId = await assertRepoAccess(user.id, req.params['repoId']);
+    const currentRepo = await getRepoById(redis, currentRepoId);
+    if (!currentRepo) {
+      throw new HttpError(404, 'Repository not found');
     }
+
+    const { defaultBranch, commitSha } = await fetchGitHubRepoMetadata(
+      currentRepo.owner,
+      currentRepo.name,
+      githubToken,
+    );
+
+    if (currentRepo.commitSha === commitSha) {
+      if (currentRepo.status === 'READY') {
+        res.status(200).json({
+          upToDate: true,
+          repo: serializeRepo(currentRepo),
+        });
+        return;
+      }
+      if (IN_PROGRESS_STATUSES.has(currentRepo.status)) {
+        res.status(202).json({
+          upToDate: false,
+          repoId: currentRepoId,
+          status: currentRepo.status,
+        });
+        return;
+      }
+    }
+
+    const existingTarget = await findRepoByUrlAndCommit(
+      redis,
+      currentRepo.repoUrl,
+      commitSha,
+    );
+
+    let targetRepoId: string;
+    if (existingTarget && existingTarget.status === 'READY') {
+      targetRepoId = existingTarget.id;
+      await addRepoToUserLibrary(redis, user.id, targetRepoId);
+      if (targetRepoId !== currentRepoId) {
+        await deleteAllRepoChats(redis, user.id, currentRepoId);
+        const { remainingUsersCount } = await removeRepoFromUserLibrary(
+          redis,
+          user.id,
+          currentRepoId,
+        );
+        if (remainingUsersCount === 0) {
+          await Promise.all([
+            deleteRepoChunks(
+              ragConfig.pinecone,
+              ragConfig.pineconeIndexName,
+              currentRepoId,
+            ),
+            deleteRepoRecord(redis, currentRepoId),
+          ]);
+        }
+      }
+      res.status(200).json({
+        upToDate: false,
+        repo: serializeRepo(existingTarget),
+      });
+      return;
+    }
+
+    if (existingTarget && IN_PROGRESS_STATUSES.has(existingTarget.status)) {
+      targetRepoId = existingTarget.id;
+      await addRepoToUserLibrary(redis, user.id, targetRepoId);
+      if (targetRepoId !== currentRepoId) {
+        await deleteAllRepoChats(redis, user.id, currentRepoId);
+        const { remainingUsersCount } = await removeRepoFromUserLibrary(
+          redis,
+          user.id,
+          currentRepoId,
+        );
+        if (remainingUsersCount === 0) {
+          await Promise.all([
+            deleteRepoChunks(
+              ragConfig.pinecone,
+              ragConfig.pineconeIndexName,
+              currentRepoId,
+            ),
+            deleteRepoRecord(redis, currentRepoId),
+          ]);
+        }
+      }
+      res.status(202).json({
+        upToDate: false,
+        repoId: targetRepoId,
+        status: existingTarget.status,
+      });
+      return;
+    }
+
+    const { repo: upserted, isExisting } = await upsertQueuedRepo(redis, {
+      owner: currentRepo.owner,
+      name: currentRepo.name,
+      repoUrl: currentRepo.repoUrl,
+      defaultBranch,
+      commitSha,
+    });
+
+    targetRepoId = upserted.id;
+    await addRepoToUserLibrary(redis, user.id, targetRepoId);
+
+    if (isExisting) {
+      await deleteRepoChunks(
+        ragConfig.pinecone,
+        ragConfig.pineconeIndexName,
+        targetRepoId,
+      );
+    }
+
+    if (targetRepoId !== currentRepoId) {
+      await deleteAllRepoChats(redis, user.id, currentRepoId);
+      const { remainingUsersCount } = await removeRepoFromUserLibrary(
+        redis,
+        user.id,
+        currentRepoId,
+      );
+      if (remainingUsersCount === 0) {
+        await Promise.all([
+          deleteRepoChunks(
+            ragConfig.pinecone,
+            ragConfig.pineconeIndexName,
+            currentRepoId,
+          ),
+          deleteRepoRecord(redis, currentRepoId),
+        ]);
+      }
+    }
+
+    await ingestionQueue.add(INGESTION_JOB_NAME, {
+      repoId: targetRepoId,
+      repoUrl: currentRepo.repoUrl,
+      defaultBranch,
+      commitSha,
+    });
+
+    res.status(202).json({
+      upToDate: false,
+      repoId: targetRepoId,
+      status: 'QUEUED' as const,
+    });
+  });
+
+  router.get('/:repoId', async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const repoId = await assertRepoAccess(user.id, req.params['repoId']);
 
     const repo = await getRepoById(redis, repoId);
     if (!repo) {
@@ -249,26 +423,28 @@ export function createReposRouter({
     res.status(200).json(serializeRepo(repo));
   });
 
-  router.delete('/:repoId', async (req: Request, res: Response) => {
-    const repoId = req.params['repoId'];
-    if (!isValidRepoId(repoId)) {
-      throw new HttpError(400, 'Invalid repoId parameter');
-    }
+  router.delete('/:repoId', async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const repoId = await assertRepoAccess(user.id, req.params['repoId']);
 
-    const exists = await repoExists(redis, repoId);
-    if (!exists) {
-      throw new HttpError(404, 'Repository not found');
-    }
+    await deleteAllRepoChats(redis, user.id, repoId);
+    const { remainingUsersCount } = await removeRepoFromUserLibrary(
+      redis,
+      user.id,
+      repoId,
+    );
 
-    await Promise.all([
-      deleteRepoChunks(
-        ragConfig.pinecone,
-        ragConfig.pineconeIndexName,
-        repoId,
-      ),
-      deleteAllRepoChats(redis, repoId),
-      deleteRepoRecord(redis, repoId),
-    ]);
+    // Only delete the shared Pinecone namespace and global record when no users reference it.
+    if (remainingUsersCount === 0) {
+      await Promise.all([
+        deleteRepoChunks(
+          ragConfig.pinecone,
+          ragConfig.pineconeIndexName,
+          repoId,
+        ),
+        deleteRepoRecord(redis, repoId),
+      ]);
+    }
 
     res.status(200).json({
       deleted: true,
@@ -276,18 +452,11 @@ export function createReposRouter({
     });
   });
 
-  router.get('/:repoId/chats', async (req: Request, res: Response) => {
-    const repoId = req.params['repoId'];
-    if (!isValidRepoId(repoId)) {
-      throw new HttpError(400, 'Invalid repoId parameter');
-    }
+  router.get('/:repoId/chats', async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const repoId = await assertRepoAccess(user.id, req.params['repoId']);
 
-    const exists = await repoExists(redis, repoId);
-    if (!exists) {
-      throw new HttpError(404, 'Repository not found');
-    }
-
-    const chats = await listRepoChatSessions(redis, repoId);
+    const chats = await listRepoChatSessions(redis, user.id, repoId);
 
     res.status(200).json({
       repoId,
@@ -295,11 +464,9 @@ export function createReposRouter({
     });
   });
 
-  router.get('/:repoId/events', async (req: Request, res: Response) => {
-    const repoId = req.params['repoId'];
-    if (!isValidRepoId(repoId)) {
-      throw new HttpError(400, 'Invalid repoId parameter');
-    }
+  router.get('/:repoId/events', async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const repoId = await assertRepoAccess(user.id, req.params['repoId']);
 
     const repo = await getRepoById(redis, repoId, { includeFileTree: false });
     if (!repo) {
@@ -398,7 +565,6 @@ export function createReposRouter({
 
     await subscriber.subscribe(channel);
 
-    // Re-check DB state immediately after subscribe to avoid missing terminal events published mid-handshake
     const latestRepo = await getRepoById(redis, repoId, {
       includeFileTree: false,
     });
@@ -418,11 +584,9 @@ export function createReposRouter({
     }, 15_000);
   });
 
-  router.post('/:repoId/chat', chatRateLimiter, async (req: Request, res: Response) => {
-    const repoId = req.params['repoId'];
-    if (!isValidRepoId(repoId)) {
-      throw new HttpError(400, 'Invalid repoId parameter');
-    }
+  router.post('/:repoId/chat', chatRateLimiter, async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const repoId = await assertRepoAccess(user.id, req.params['repoId']);
 
     const parsedBody = RepoChatRequestBodySchema.safeParse(req.body);
     if (!parsedBody.success) {
@@ -481,6 +645,7 @@ export function createReposRouter({
         await streamRepoChatAnswer({
           config: ragConfig,
           redis,
+          userId: user.id,
           repo,
           sessionId,
           userMessage: message,
@@ -491,11 +656,9 @@ export function createReposRouter({
     });
   });
 
-  router.get('/:repoId/files/*filePath', async (req: Request, res: Response) => {
-    const repoId = req.params['repoId'];
-    if (!isValidRepoId(repoId)) {
-      throw new HttpError(400, 'Invalid repoId parameter');
-    }
+  router.get('/:repoId/files/*filePath', async (req: AuthenticatedRequest, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const repoId = await assertRepoAccess(user.id, req.params['repoId']);
 
     const rawFilePath = req.params['filePath'];
     const joinedPath = Array.isArray(rawFilePath)
@@ -508,11 +671,6 @@ export function createReposRouter({
       normalizedPath.split('/').some((segment) => segment === '..')
     ) {
       throw new HttpError(400, 'Invalid file path');
-    }
-
-    const exists = await repoExists(redis, repoId);
-    if (!exists) {
-      throw new HttpError(404, 'Repository not found');
     }
 
     const reconstructed = await reconstructFileFromChunks(
@@ -533,24 +691,22 @@ export function createReposRouter({
 
   router.get(
     '/:repoId/sessions/:sessionId',
-    async (req: Request, res: Response) => {
-      const repoId = req.params['repoId'];
+    async (req: AuthenticatedRequest, res: Response) => {
+      const user = getAuthenticatedUser(req);
+      const repoId = await assertRepoAccess(user.id, req.params['repoId']);
       const sessionId = req.params['sessionId'];
 
-      if (!isValidRepoId(repoId)) {
-        throw new HttpError(400, 'Invalid repoId parameter');
-      }
       if (typeof sessionId !== 'string' || sessionId.trim().length === 0) {
         throw new HttpError(400, 'Invalid sessionId parameter');
       }
 
-      const exists = await repoExists(redis, repoId);
-      if (!exists) {
-        throw new HttpError(404, 'Repository not found');
-      }
-
       const trimmedSessionId = sessionId.trim();
-      const messages = await getSessionMessages(redis, repoId, trimmedSessionId);
+      const messages = await getSessionMessages(
+        redis,
+        user.id,
+        repoId,
+        trimmedSessionId,
+      );
 
       res.status(200).json({
         repoId,
@@ -562,25 +718,19 @@ export function createReposRouter({
 
   router.delete(
     '/:repoId/sessions/:sessionId',
-    async (req: Request, res: Response) => {
-      const repoId = req.params['repoId'];
+    async (req: AuthenticatedRequest, res: Response) => {
+      const user = getAuthenticatedUser(req);
+      const repoId = await assertRepoAccess(user.id, req.params['repoId']);
       const sessionId = req.params['sessionId'];
 
-      if (!isValidRepoId(repoId)) {
-        throw new HttpError(400, 'Invalid repoId parameter');
-      }
       if (typeof sessionId !== 'string' || sessionId.trim().length === 0) {
         throw new HttpError(400, 'Invalid sessionId parameter');
-      }
-
-      const exists = await repoExists(redis, repoId);
-      if (!exists) {
-        throw new HttpError(404, 'Repository not found');
       }
 
       const trimmedSessionId = sessionId.trim();
       const { deletedCount } = await deleteChatSession(
         redis,
+        user.id,
         repoId,
         trimmedSessionId,
       );

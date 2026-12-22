@@ -155,6 +155,57 @@ export const RepoChatRequestBodySchema = z.object({
 });
 export type RepoChatRequestBody = z.infer<typeof RepoChatRequestBodySchema>;
 
+export const UserSchema = z.object({
+  id: z.string().min(1),
+  email: z.string().email(),
+  name: z.string().min(1),
+  avatarUrl: z.string().url().optional(),
+  githubUsername: z.string().min(1).optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type User = z.infer<typeof UserSchema>;
+
+export const AuthRegisterRequestSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Name must be at least 2 characters')
+    .max(80, 'Name must be at most 80 characters'),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(128, 'Password must be at most 128 characters'),
+});
+export type AuthRegisterRequest = z.infer<typeof AuthRegisterRequestSchema>;
+
+export const AuthLoginRequestSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+  password: z
+    .string()
+    .min(1, 'Password is required')
+    .max(128, 'Password is too long'),
+});
+export type AuthLoginRequest = z.infer<typeof AuthLoginRequestSchema>;
+
+export const AuthProvidersSchema = z.object({
+  github: z.boolean(),
+});
+export type AuthProviders = z.infer<typeof AuthProvidersSchema>;
+
+export const AuthSessionResponseSchema = z.object({
+  authenticated: z.boolean(),
+  user: UserSchema.nullable(),
+  providers: AuthProvidersSchema,
+});
+export type AuthSessionResponse = z.infer<typeof AuthSessionResponseSchema>;
+
+export const AuthMutationResponseSchema = z.object({
+  user: UserSchema,
+});
+export type AuthMutationResponse = z.infer<typeof AuthMutationResponseSchema>;
+
 export const ServiceHealthSchema = z.object({
   status: z.enum(['up', 'down']),
   latencyMs: z.number().nonnegative().optional(),

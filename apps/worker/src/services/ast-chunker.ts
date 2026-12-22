@@ -345,30 +345,29 @@ function extractLargeClassChunks(params: {
     });
   }
 
-  const firstMethod = methodNodes[0];
   const outerRange = getNodeLineRange(params.outerNode, params.lines.length);
-  if (firstMethod) {
-    const firstMethodRange = getNodeLineRange(firstMethod, params.lines.length);
-    if (firstMethodRange.startLine > outerRange.startLine) {
-      const headerEnd = firstMethodRange.startLine - 1;
-      const headerContent = getLineSlice(
-        params.lines,
-        outerRange.startLine,
-        headerEnd,
-      );
-      if (headerContent.trim().length > 0) {
-        chunks.push({
+  let cursorLine = outerRange.startLine;
+
+  const flushClassGap = (gapEndLine: number): void => {
+    if (gapEndLine < cursorLine) {
+      return;
+    }
+    const gapContent = getLineSlice(params.lines, cursorLine, gapEndLine);
+    if (gapContent.trim().length > 0) {
+      chunks.push(
+        ...splitByLines({
           filePath: params.filePath,
           language: params.language,
-          startLine: outerRange.startLine,
-          endLine: headerEnd,
-          ...(params.className ? { symbolName: params.className } : {}),
+          content: gapContent,
           chunkType: 'class',
-          content: headerContent,
-        });
-      }
+          symbolName: params.className,
+          startLineOffset: cursorLine,
+          options: params.options,
+        }),
+      );
     }
-  }
+    cursorLine = gapEndLine + 1;
+  };
 
   for (const methodNode of methodNodes) {
     const targetNode =
@@ -384,37 +383,49 @@ function extractLargeClassChunks(params: {
       methodNode,
       params.lines.length,
     );
-    const methodContent = getLineSlice(params.lines, startLine, endLine);
-    if (methodContent.trim().length === 0) {
+
+    if (startLine < cursorLine) {
       continue;
     }
+    if (startLine > cursorLine) {
+      flushClassGap(startLine - 1);
+    }
 
-    if (
-      endLine - startLine + 1 <= maxLines &&
-      methodContent.length <= maxChars
-    ) {
-      chunks.push({
-        filePath: params.filePath,
-        language: params.language,
-        startLine,
-        endLine,
-        ...(qualifiedName ? { symbolName: qualifiedName } : {}),
-        chunkType: 'function',
-        content: methodContent,
-      });
-    } else {
-      chunks.push(
-        ...splitByLines({
+    const methodContent = getLineSlice(params.lines, startLine, endLine);
+    if (methodContent.trim().length > 0) {
+      if (
+        endLine - startLine + 1 <= maxLines &&
+        methodContent.length <= maxChars
+      ) {
+        chunks.push({
           filePath: params.filePath,
           language: params.language,
-          content: methodContent,
+          startLine,
+          endLine,
+          ...(qualifiedName ? { symbolName: qualifiedName } : {}),
           chunkType: 'function',
-          symbolName: qualifiedName,
-          startLineOffset: startLine,
-          options: params.options,
-        }),
-      );
+          content: methodContent,
+        });
+      } else {
+        chunks.push(
+          ...splitByLines({
+            filePath: params.filePath,
+            language: params.language,
+            content: methodContent,
+            chunkType: 'function',
+            symbolName: qualifiedName,
+            startLineOffset: startLine,
+            options: params.options,
+          }),
+        );
+      }
     }
+
+    cursorLine = endLine + 1;
+  }
+
+  if (cursorLine <= outerRange.endLine) {
+    flushClassGap(outerRange.endLine);
   }
 
   return chunks;

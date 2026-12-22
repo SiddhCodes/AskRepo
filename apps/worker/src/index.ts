@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { Worker } from 'bullmq';
 import { QUEUE_NAMES, type RepoIngestionJobData } from '@askrepo/shared';
 import { createPineconeClient } from '@askrepo/shared/db';
@@ -5,7 +7,34 @@ import { env } from './config/env.js';
 import { createRedisClient, disconnectRedis } from './db/redis.js';
 import { processIngestionJob } from './processors/ingestion.processor.js';
 
+async function cleanupStaleCloneDirs(baseDir: string): Promise<void> {
+  try {
+    const entries = await fs.readdir(baseDir, { withFileTypes: true });
+    let removed = 0;
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name.startsWith('askrepo-')) {
+        await fs.rm(path.join(baseDir, entry.name), {
+          recursive: true,
+          force: true,
+        });
+        removed++;
+      }
+    }
+    if (removed > 0) {
+      console.log(
+        `[worker] cleaned ${removed} stale clone director${removed === 1 ? 'y' : 'ies'} in "${baseDir}"`,
+      );
+    }
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code !== 'ENOENT') {
+      console.warn('[worker] stale clone cleanup skipped:', err);
+    }
+  }
+}
+
 async function bootstrap(): Promise<void> {
+  await cleanupStaleCloneDirs(env.CLONE_TEMP_DIR);
   const pinecone = createPineconeClient(env.PINECONE_API_KEY);
   console.log(`[worker] configured Pinecone index "${env.PINECONE_INDEX_NAME}"`);
 

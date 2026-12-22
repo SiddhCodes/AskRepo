@@ -262,7 +262,9 @@ export function IngestionStepper({
         eventSource.close();
       }
 
-      const source = new EventSource(getRepoEventsUrl(repoId));
+      const source = new EventSource(getRepoEventsUrl(repoId), {
+        withCredentials: true,
+      });
       eventSource = source;
 
       source.onopen = () => {
