@@ -10,7 +10,6 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  Code2,
   FolderGit2,
   GitBranch,
   GitCommit,
@@ -26,6 +25,7 @@ import {
 } from '@askrepo/shared';
 import { IngestionStepper } from '../components/IngestionStepper';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { AskRepoLogo } from '../components/icons/AskRepoLogo';
 import { GitHubMark } from '../components/icons/GitHubMark';
 import { Kbd } from '../components/ui/Kbd';
 import { exampleRepos } from '../config/env';
@@ -254,9 +254,7 @@ export function DashboardPage() {
         {/* Compact Header */}
         <header className="mb-6 flex items-center justify-between">
           <Link to="/" className="flex items-center gap-2.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--gray-1000)] text-[var(--bg-100)]">
-              <Code2 className="h-4 w-4" />
-            </span>
+            <AskRepoLogo className="h-7 w-7 shrink-0" />
             <span className="text-[14px] font-semibold tracking-tight text-[var(--gray-1000)]">
               AskRepo
             </span>

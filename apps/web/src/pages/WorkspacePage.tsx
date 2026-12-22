@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  Code2,
   FileCode2,
   GitBranch,
   GitCommit,
@@ -19,6 +18,7 @@ import { FileExplorer } from '../components/FileExplorer';
 import { IngestionStepper } from '../components/IngestionStepper';
 import { RepoSwitcher } from '../components/RepoSwitcher';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { AskRepoLogo } from '../components/icons/AskRepoLogo';
 import { Kbd } from '../components/ui/Kbd';
 import { fetchRepo, syncRepo } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -252,11 +252,9 @@ export function WorkspacePage() {
           <div className="flex items-center justify-between">
             <Link
               to="/"
-              className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--gray-1000)]"
+              className="inline-flex items-center gap-2.5 text-[14px] font-semibold tracking-tight text-[var(--gray-1000)]"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--gray-1000)] text-[var(--bg-100)]">
-                <Code2 className="h-4 w-4" />
-              </span>
+              <AskRepoLogo className="h-7 w-7 shrink-0" />
               AskRepo
             </Link>
             <ThemeToggle />
@@ -276,8 +274,8 @@ export function WorkspacePage() {
 
   const centerEmptyState = (
     <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-100)] px-6 text-center">
-      <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-[10px] border border-[var(--gray-200)] bg-[var(--bg-200)] text-[var(--gray-600)]">
-        <Code2 className="h-6 w-6" />
+      <div className="mb-5">
+        <AskRepoLogo className="h-11 w-11" />
       </div>
 
       <div className="w-full max-w-[260px] space-y-1">
@@ -339,11 +337,9 @@ export function WorkspacePage() {
         <div className="flex min-w-0 items-center gap-2">
           <Link
             to="/"
-            className="flex shrink-0 items-center gap-2 font-semibold tracking-tight text-[var(--gray-1000)]"
+            className="flex shrink-0 items-center gap-2.5 font-semibold tracking-tight text-[var(--gray-1000)]"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--gray-1000)] text-[var(--bg-100)]">
-              <Code2 className="h-4 w-4" />
-            </span>
+            <AskRepoLogo className="h-7 w-7 shrink-0" />
             <span className="hidden text-[14px] sm:inline">AskRepo</span>
           </Link>
 

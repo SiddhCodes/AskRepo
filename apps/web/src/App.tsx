@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from './lib/auth';
 import { ThemeProvider } from './lib/theme';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { LandingPage } from './pages/LandingPage';
 import { WorkspacePage } from './pages/WorkspacePage';
 
 function AuthLoadingScreen() {
@@ -39,6 +40,17 @@ function PublicOnly({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function HomeRoute() {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return <AuthLoadingScreen />;
+  }
+  if (!user) {
+    return <LandingPage />;
+  }
+  return <DashboardPage />;
+}
+
 export function App() {
   return (
     <ErrorBoundary>
@@ -55,12 +67,12 @@ export function App() {
                 }
               />
               <Route
+                path="/landing"
+                element={<LandingPage />}
+              />
+              <Route
                 path="/"
-                element={
-                  <RequireAuth>
-                    <DashboardPage />
-                  </RequireAuth>
-                }
+                element={<HomeRoute />}
               />
               <Route
                 path="/repo/:repoId"

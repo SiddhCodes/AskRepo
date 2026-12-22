@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, Code2, Loader2, Lock, Mail, User } from 'lucide-react';
+import { ArrowRight, Loader2, Lock, Mail, User } from 'lucide-react';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { AskRepoLogo } from '../components/icons/AskRepoLogo';
 import { GitHubMark } from '../components/icons/GitHubMark';
 import { ApiError, getGitHubAuthUrl } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -13,7 +14,9 @@ export function AuthPage() {
   const [searchParams] = useSearchParams();
   const { login, register, githubOAuthEnabled } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [mode, setMode] = useState<AuthMode>(() =>
+    searchParams.get('mode') === 'register' ? 'register' : 'login',
+  );
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -56,9 +59,7 @@ export function AuthPage() {
     <div className="flex min-h-screen flex-col bg-[var(--bg-200)] text-[var(--gray-1000)]">
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-6">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--gray-1000)] text-[var(--bg-100)]">
-            <Code2 className="h-4 w-4" />
-          </span>
+          <AskRepoLogo className="h-7 w-7 shrink-0" />
           <span className="text-[14px] font-semibold tracking-tight text-[var(--gray-1000)]">
             AskRepo
           </span>

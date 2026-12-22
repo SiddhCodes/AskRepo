@@ -6,6 +6,7 @@ import { ErrorBoundary } from '../components/ErrorBoundary';
 import { streamRepoChat } from '../lib/api';
 import { ThemeProvider } from '../lib/theme';
 import { AuthPage } from '../pages/AuthPage';
+import { LandingPage } from '../pages/LandingPage';
 
 const mockLogin = vi.fn();
 const mockRegister = vi.fn();
@@ -104,5 +105,77 @@ describe('AskRepo web frontend', () => {
     });
 
     expect(events.map((e) => e.type)).toEqual(['token', 'done']);
+  });
+
+  it('renders LandingPage with symmetrical flow SVG, 4 stage pills, interactive stage animations, and red/green diff citations', () => {
+    const { container } = render(
+      <ThemeProvider>
+        <MemoryRouter>
+          <LandingPage />
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    expect(
+      screen.getByRole('heading', {
+        name: /Ask any repository\.\s*Get line-cited AI answers\./i,
+      }),
+    ).toBeTruthy();
+
+    // 4 stage pills (rendered in both responsive mobile grid and desktop line overlay)
+    for (const stage of ['Clone', 'Parse', 'Embed', 'Cite']) {
+      expect(screen.getAllByText(stage).length).toBeGreaterThanOrEqual(1);
+    }
+
+    // Clicking a stage pill activates the pill and its matching pipeline card
+    const parseButtons = screen.getAllByRole('button', { name: 'Parse' });
+    fireEvent.click(parseButtons[0]!);
+    expect(parseButtons[0]!.getAttribute('data-active')).toBe('true');
+    const parsingCard = screen
+      .getByText('Tree-sitter AST Chunking')
+      .closest('button');
+    expect(parsingCard?.getAttribute('data-active')).toBe('true');
+
+    // SVG structure: center stem at x=546 and mirrored curves
+    const svg = container.querySelector('svg[viewBox="0 0 1092 280"]');
+    expect(svg).toBeTruthy();
+    expect(svg?.querySelector('path[d="M546 170V278"]')).toBeTruthy();
+    expect(
+      svg?.querySelector('use[transform="translate(1092 0) scale(-1 1)"]'),
+    ).toBeTruthy();
+
+    // Hero clean chat bar at stem drop renders prompt input and citation link
+    expect(
+      screen.getByPlaceholderText('Ask a question about any GitHub repo...'),
+    ).toBeTruthy();
+    expect(screen.getByText('retrieval.ts:27-33', { selector: 'a' })).toBeTruthy();
+
+    // Detailed sections present
+    expect(
+      screen.getByText('From any public GitHub URL to indexed code chunks.'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Explorer, Code Viewer, and Chat side by side.'),
+    ).toBeTruthy();
+
+    // Interactive citation chip switches preview file and line range
+    fireEvent.click(screen.getByRole('button', { name: 'qa.service.ts:20-27' }));
+    expect(
+      screen.getAllByText('apps/api/src/services/qa.service.ts'),
+    ).toHaveLength(2);
+    expect(screen.getByText('L20–L27')).toBeTruthy();
+  });
+
+  it('initializes AuthPage in register mode when ?mode=register is present', () => {
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={['/login?mode=register']}>
+          <AuthPage />
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByText('Create your account')).toBeTruthy();
+    expect(screen.getByLabelText('Name')).toBeTruthy();
   });
 });
