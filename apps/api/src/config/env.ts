@@ -10,4 +10,7 @@ const rootEnvPath = path.resolve(__dirname, '../../../../.env');
 dotenv.config({ path: appEnvPath });
 dotenv.config({ path: rootEnvPath });
 
-export const env: ApiEnv = validateEnv(ApiEnvSchema);
+export const env: ApiEnv = validateEnv(ApiEnvSchema, {
+  ...process.env,
+  API_PORT: process.env.API_PORT ?? process.env.PORT,
+});

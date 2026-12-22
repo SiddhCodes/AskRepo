@@ -82,7 +82,12 @@ pnpm db:setup-indexes   # Ensure Pinecone dotproduct + sparse index exists
    docker compose up -d --build
    ```
 
-### Option 2: Vercel (`apps/web`) + Render (`apps/api`, `apps/worker`, `redis`)
+### Option 2: Vercel (`apps/web`) + Koyeb (`Dockerfile.backend`) + Upstash Redis (No Credit Card)
+1. **Redis on Upstash:** Create a free Redis database at [upstash.com](https://upstash.com) (no card required) and copy its `rediss://...` connection URL.
+2. **Backend (`api` + `worker`) on Koyeb:** Create a free Web Service from this GitHub repository, choose **Docker** as the builder with **Dockerfile location** set to `Dockerfile.backend` and HTTP port `8000` (health check `/api/health`). Set `REDIS_URL`, `PINECONE_API_KEY`, `GEMINI_API_KEY`, `AUTH_SECRET` (32+ chars), `CORS_ORIGIN`, `APP_PUBLIC_URL`, `API_PUBLIC_URL`, `COOKIE_SECURE=true`, and optionally `GITHUB_TOKEN` / GitHub OAuth credentials.
+3. **Frontend on Vercel:** Import the repository in Vercel with **Root Directory** set to `apps/web` (uses [`apps/web/vercel.json`](apps/web/vercel.json) for SPA rewrites) and set `VITE_API_URL` to your Koyeb service URL (`https://...koyeb.app`).
+
+### Option 3: Vercel (`apps/web`) + Render (`apps/api`, `apps/worker`, `redis`)
 1. **Backend on Render:** Connect this repository using [`render.yaml`](render.yaml). It provisions `askrepo-redis` (`maxmemoryPolicy: noeviction`), `askrepo-api` (with `/api/health` check), and `askrepo-worker`.
 2. **Frontend on Vercel:** Import the repository in Vercel with **Root Directory** set to `apps/web` (uses [`apps/web/vercel.json`](apps/web/vercel.json) for SPA rewrites) and set `VITE_API_URL` to your Render API URL (`https://...onrender.com`).
 3. **Cross-Origin Cookies:** On `askrepo-api`, set `CORS_ORIGIN`, `APP_PUBLIC_URL` (your Vercel URL), `API_PUBLIC_URL` (your Render API URL), and `COOKIE_SECURE=true`.
